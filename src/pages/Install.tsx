@@ -133,10 +133,11 @@ export default function Install() {
         </Card>
 
         {/* All APKs */}
-        <div className="grid grid-cols-3 gap-3">
+        {/* Vendor app download is paused (old Mar 2026 build). Vendors use the
+            web portal added to their Home screen — see VendorInstallTip. */}
+        <div className="grid grid-cols-2 gap-3">
           <DownloadButton url={apkUrls.customer} label="Customer App" variant="outline" className="h-auto py-3 flex-col gap-1 text-xs" />
           <DownloadButton url={apkUrls.rider} label="Rider App" variant="outline" className="h-auto py-3 flex-col gap-1 text-xs" />
-          <DownloadButton url={apkUrls.vendor} label="Vendor App" variant="outline" className="h-auto py-3 flex-col gap-1 text-xs" />
         </div>
 
         {/* Benefits */}
