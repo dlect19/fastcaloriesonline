@@ -17,10 +17,21 @@ import { AdminChangeEmailDialog } from '@/components/admin/AdminChangeEmailDialo
 import { AdminEntityWalletDialog } from '@/components/admin/AdminEntityWalletDialog';
 import { AdminDeleteUserButton } from '@/components/admin/AdminDeleteUserButton';
 import { logActivity } from '@/hooks/useAdminActivityLogger';
+import { getRiderDocumentSignedUrl } from '@/lib/riderDocuments';
 
 export default function AdminRiders() {
   const navigate = useNavigate();
   const { toast } = useToast();
+
+  // Rider ID documents are private: fetch a short-lived link each time an admin opens one.
+  const openRiderDocument = async (stored: string, name: string) => {
+    const url = await getRiderDocumentSignedUrl(stored);
+    if (!url) {
+      toast({ title: 'Could not open document', description: 'The file may be missing, or you may not have access.', variant: 'destructive' });
+      return;
+    }
+    setViewingDocument({ url, name });
+  };
   const { isTestMode } = useEnvironmentConfig();
   const [loading, setLoading] = useState(true);
   const [riders, setRiders] = useState<any[]>([]);
@@ -275,7 +286,7 @@ export default function AdminRiders() {
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => setViewingDocument({ url: rider.id_document_url, name: rider.profile?.full_name || 'Rider' })}
+                              onClick={() => openRiderDocument(rider.id_document_url, rider.profile?.full_name || 'Rider')}
                             >
                               <FileImage className="w-4 h-4 mr-1" />
                               View NIN Document
@@ -336,7 +347,7 @@ export default function AdminRiders() {
                                 size="sm"
                                 variant="ghost"
                                 className="h-6 px-2 text-xs"
-                                onClick={() => setViewingDocument({ url: rider.id_document_url, name: rider.profile?.full_name || 'Rider' })}
+                                onClick={() => openRiderDocument(rider.id_document_url, rider.profile?.full_name || 'Rider')}
                               >
                                 <Eye className="w-3 h-3 mr-1" />
                                 NIN Doc
