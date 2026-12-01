@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useVendorManifest } from '@/components/vendor/VendorInstallTip';
 import { useNavigate } from 'react-router-dom';
 import { Store, Mail, Lock, User, Phone, MapPin, Eye, EyeOff, Link2 } from 'lucide-react';
 import { StoreTypeField, type StoreType, type SocialMediaHandles } from '@/components/vendor/StoreTypeField';
@@ -19,6 +20,7 @@ import { EmailVerificationOTP } from '@/components/rider/EmailVerificationOTP';
 type AuthTab = 'login' | 'signup' | 'link';
 
 export default function VendorAuth() {
+  useVendorManifest(); // "Add to Home screen" from the login page opens the vendor app
   const navigate = useNavigate();
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);

@@ -5,43 +5,55 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+// Chrome fires `beforeinstallprompt` once, early in page load — often before the
+// screen that offers "Add to Home screen" has mounted. Capture it at module load
+// (this module is imported from main.tsx) so later components can still use it.
+let capturedPrompt: BeforeInstallPromptEvent | null = null;
+let installedFlag = false;
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((fn) => fn());
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    capturedPrompt = e as BeforeInstallPromptEvent;
+    notify();
+  });
+  window.addEventListener('appinstalled', () => {
+    installedFlag = true;
+    capturedPrompt = null;
+    notify();
+  });
+}
+
+const isStandaloneNow = () =>
+  typeof window !== 'undefined' &&
+  (window.matchMedia?.('(display-mode: standalone)').matches ||
+    // iOS Safari home-screen apps
+    (navigator as Navigator & { standalone?: boolean }).standalone === true);
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstallable, setIsInstallable] = useState(false);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [, force] = useState(0);
 
   useEffect(() => {
-    // Check if already installed (standalone mode)
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-      setIsInstalled(true);
-      return;
-    }
-
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-      setIsInstallable(true);
-    };
-
-    window.addEventListener('beforeinstallprompt', handler);
-
-    window.addEventListener('appinstalled', () => {
-      setIsInstalled(true);
-      setIsInstallable(false);
-      setDeferredPrompt(null);
-    });
-
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    const fn = () => force((n) => n + 1);
+    listeners.add(fn);
+    return () => { listeners.delete(fn); };
   }, []);
 
   const install = useCallback(async () => {
-    if (!deferredPrompt) return false;
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    setDeferredPrompt(null);
-    setIsInstallable(false);
+    const prompt = capturedPrompt;
+    if (!prompt) return false;
+    capturedPrompt = null;
+    await prompt.prompt();
+    const { outcome } = await prompt.userChoice;
+    notify();
     return outcome === 'accepted';
-  }, [deferredPrompt]);
+  }, []);
 
-  return { isInstallable, isInstalled, install };
+  return {
+    isInstallable: !!capturedPrompt,
+    isInstalled: installedFlag || isStandaloneNow(),
+    install,
+  };
 }

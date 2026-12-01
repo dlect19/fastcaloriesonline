@@ -14,8 +14,7 @@ import { claimSoundEvent, soundKey } from '@/lib/orderSoundGate';
 import { IncomingOrderCall } from '@/components/vendor/IncomingOrderCall';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { ApkUpdateBanner } from '@/components/shared/ApkUpdateBanner';
-import { AppDownloadBanner } from '@/components/shared/AppDownloadBanner';
+import { VendorInstallTip, useVendorManifest } from '@/components/vendor/VendorInstallTip';
 
 interface VendorLayoutProps {
   children: ReactNode;
@@ -28,6 +27,7 @@ interface VendorLayoutProps {
 function VendorLayoutContent({ children, vendorName, vendorId, permissions, onOutletChange }: VendorLayoutProps) {
   const { setSelectedOutletId, selectedOutlet } = useOutletContext();
   const isMobile = useIsMobile();
+  useVendorManifest(); // Home-screen icon opens the vendor dashboard
   const [addOutletOpen, setAddOutletOpen] = useState(false);
   const [newOrderCount, setNewOrderCount] = useState(0);
   const [resolvedVendorId, setResolvedVendorId] = useState<string | null>(vendorId || null);
@@ -190,8 +190,9 @@ function VendorLayoutContent({ children, vendorName, vendorId, permissions, onOu
       )}
 
       <main className={isMobile ? 'pt-24 pb-20 px-2' : 'lg:ml-64 pt-0'}>
-        <AppDownloadBanner appType="vendor" />
-        <ApkUpdateBanner appType="vendor" />
+        {/* The old downloadable vendor app (Mar 2026) is paused; vendors add the
+            always-current web portal to their Home screen instead. */}
+        <VendorInstallTip />
         <SoundEnableBanner
           soundEnabled={soundEnabled}
           isBlocked={isBlocked}

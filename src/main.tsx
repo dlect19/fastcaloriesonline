@@ -5,6 +5,7 @@ import "./index.css";
 import "./lib/firebase"; // Initialize Firebase Analytics
 import { Capacitor } from "@capacitor/core";
 import { installPwaForceUpdate } from "./lib/pwaForceUpdate";
+import "./hooks/usePWAInstall"; // capture the browser install prompt as early as possible
 
 installPwaForceUpdate();
 
