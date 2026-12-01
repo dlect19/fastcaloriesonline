@@ -330,6 +330,13 @@
       "when": 1793442785947,
       "tag": "0046_ad_event_atomic_counters",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796145793624,
+      "tag": "0047_storage_ownership_hardening",
+      "breakpoints": true
     }
   ]
 }
