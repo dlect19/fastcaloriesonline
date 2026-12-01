@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import { getRiderDocumentSignedUrl } from '@/lib/riderDocuments';
 import { RiderLayout } from '@/components/rider/RiderLayout';
 import { RiderFloatingWidget } from '@/components/rider/RiderFloatingWidget';
 import { EmailVerificationOTP } from '@/components/rider/EmailVerificationOTP';
@@ -349,18 +350,15 @@ export default function RiderSettings() {
 
       if (uploadError) throw uploadError;
 
-      const { data: { publicUrl } } = supabase.storage
-        .from('rider-documents')
-        .getPublicUrl(filePath);
-
+      // The bucket is private: store the storage path and open it through a short-lived link.
       const { error: updateError } = await supabase
         .from('rider_profiles')
-        .update({ id_document_url: publicUrl })
+        .update({ id_document_url: filePath })
         .eq('user_id', userId);
 
       if (updateError) throw updateError;
 
-      setRiderProfile((prev: any) => ({ ...prev, id_document_url: publicUrl }));
+      setRiderProfile((prev: any) => ({ ...prev, id_document_url: filePath }));
       toast({ title: 'NIN document uploaded successfully!' });
     } catch (error: any) {
       console.error('Error uploading NIN document:', error);
@@ -463,12 +461,25 @@ export default function RiderSettings() {
                     />
                   </label>
                   {riderProfile?.id_document_url && (
-                    <a href={riderProfile.id_document_url} target="_blank" rel="noopener noreferrer">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        // Open the tab first so phone browsers don't block it as a pop-up.
+                        const tab = window.open('', '_blank');
+                        const url = await getRiderDocumentSignedUrl(riderProfile.id_document_url);
+                        if (url && tab) {
+                          tab.location.href = url;
+                        } else {
+                          tab?.close();
+                          toast({ title: 'Could not open document', description: 'Please try again.', variant: 'destructive' });
+                        }
+                      }}
+                    >
                       <Badge variant="outline" className="gap-1">
                         <FileImage className="w-3 h-3" />
                         View
                       </Badge>
-                    </a>
+                    </button>
                   )}
                 </div>
               </div>
