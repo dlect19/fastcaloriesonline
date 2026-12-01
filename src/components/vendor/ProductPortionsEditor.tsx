@@ -35,6 +35,8 @@ interface Props {
   onChange: (portions: PortionDraft[]) => void;
   basePrice: string;
   baseCalories: string;
+  /** Hide the "Measured in" picker when the form already asks for the selling unit. */
+  hideUnitPicker?: boolean;
 }
 
 export function ProductPortionsEditor({
@@ -46,6 +48,7 @@ export function ProductPortionsEditor({
   onChange,
   basePrice,
   baseCalories,
+  hideUnitPicker = false,
 }: Props) {
   const unitLabel = PORTION_UNIT_OPTIONS.find(o => o.value === portionUnit)?.label.toLowerCase() || portionUnit;
 
@@ -83,7 +86,8 @@ export function ProductPortionsEditor({
         size's price and calories.
       </p>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className={hideUnitPicker ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
+        {!hideUnitPicker && (
         <div className="space-y-1">
           <Label className="text-xs">Measured in</Label>
           <Select value={portionUnit} onValueChange={onPortionUnitChange}>
@@ -97,11 +101,13 @@ export function ProductPortionsEditor({
             </SelectContent>
           </Select>
         </div>
+        )}
         <div className="space-y-1">
           <Label className="text-xs">Base size ({unitLabel})</Label>
           <Input
             className="h-9"
             type="number"
+            inputMode="decimal"
             step="0.1"
             min="0.1"
             value={basePortionSize}
@@ -139,6 +145,7 @@ export function ProductPortionsEditor({
                     <Input
                       className="h-9"
                       type="number"
+                      inputMode="decimal"
                       step="0.1"
                       min="0.1"
                       value={p.portion_size}
@@ -151,6 +158,7 @@ export function ProductPortionsEditor({
                     <Input
                       className="h-9"
                       type="number"
+                      inputMode="decimal"
                       min="0"
                       value={p.price}
                       onChange={e => update(i, { price: e.target.value })}
@@ -164,6 +172,7 @@ export function ProductPortionsEditor({
                     <Input
                       className="h-9"
                       type="number"
+                      inputMode="decimal"
                       step="0.1"
                       min="0"
                       value={p.calorie_multiplier}
