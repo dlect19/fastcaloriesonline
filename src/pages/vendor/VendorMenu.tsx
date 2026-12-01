@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Edit2, Trash2, Search, Flame, Wheat, Drumstick, Droplets, Leaf, Droplet, Apple, Gem, ImagePlus, X, Loader2, Sparkles, Settings2, ChefHat, EyeOff, Eye, Pill } from 'lucide-react';
+import { Plus, Edit2, Trash2, Search, Flame, Wheat, Drumstick, Droplets, Leaf, Droplet, Apple, Gem, ImagePlus, X, Loader2, Sparkles, Settings2, ChefHat, EyeOff, Eye, Pill, Camera, ChevronLeft, ChevronRight, AlertTriangle, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -17,6 +17,8 @@ import {
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { compressImage } from '@/lib/compressImage';
 import { VendorLayout } from '@/components/vendor/VendorLayout';
 import { AccessDenied } from '@/components/vendor/AccessDenied';
 import { ComboManagement } from '@/components/vendor/ComboManagement';
@@ -101,6 +103,53 @@ const getCategoryLabels = (category: string | undefined) => {
   }
 };
 
+/** Map the selling unit onto the legacy `serving_unit` text so one picker drives both. */
+const SERVING_UNIT_FROM_SELLING_UNIT: Record<string, string> = {
+  plate: 'per plate',
+  portion: 'per portion',
+  piece: 'per piece',
+  pack: 'per pack',
+  bowl: 'per bowl',
+};
+
+/** Suggest food classes from the macro split (used after AI fills nutrients). */
+const deriveCalorieClasses = (carbs: number, protein: number, fats: number, fiber: number): CalorieClass[] => {
+  const kcal = carbs * 4 + protein * 4 + fats * 9 + fiber * 2;
+  if (kcal <= 0) return [];
+  const out: CalorieClass[] = [];
+  if ((carbs * 4) / kcal >= 0.3) out.push('carbs');
+  if ((protein * 4) / kcal >= 0.2) out.push('protein');
+  if ((fats * 9) / kcal >= 0.3) out.push('fats');
+  if (fiber >= 5) out.push('fiber');
+  return out;
+};
+
+type StepId = 'basics' | 'calories' | 'sizes' | 'stock' | 'extras';
+
+const getSteps = (category: string | undefined): { id: StepId; title: string }[] => {
+  switch (category) {
+    case 'pharmacy':
+      return [
+        { id: 'basics', title: 'Medicine' },
+        { id: 'stock', title: 'Packs & stock' },
+        { id: 'extras', title: 'Dosage & rules' },
+      ];
+    case 'market':
+      return [
+        { id: 'basics', title: 'Photo & details' },
+        { id: 'calories', title: 'Nutrition' },
+        { id: 'extras', title: 'Selling & rules' },
+      ];
+    default:
+      return [
+        { id: 'basics', title: 'Photo & details' },
+        { id: 'calories', title: 'Calories' },
+        { id: 'sizes', title: 'Unit & sizes' },
+        { id: 'extras', title: 'Prices & rules' },
+      ];
+  }
+};
+
 export default function VendorMenu() {
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
@@ -136,6 +185,15 @@ export default function VendorMenu() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [estimatingCalories, setEstimatingCalories] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const [processingImage, setProcessingImage] = useState(false);
+
+  // Step-by-step form state
+  const [stepIndex, setStepIndex] = useState(0);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const initialSnapshotRef = useRef<string>('');
+  const formBodyRef = useRef<HTMLDivElement>(null);
 
   // Add-on dialog state
   const [addonDialogProductId, setAddonDialogProductId] = useState<string | null>(null);
@@ -236,49 +294,97 @@ export default function VendorMenu() {
     parseFloat(formData.fiber_grams) || 0
   );
 
-  // Default gram suggestions per food class - EACH CLASS ONLY AFFECTS ITS OWN MACRO
-  const defaultGrams: Record<CalorieClass, { carbs: number; protein: number; fats: number; fiber: number }> = {
-    carbs: { carbs: 50, protein: 0, fats: 0, fiber: 0 },
-    protein: { carbs: 0, protein: 30, fats: 0, fiber: 0 },
-    fats: { carbs: 0, protein: 0, fats: 20, fiber: 0 },
-    fiber: { carbs: 0, protein: 0, fats: 0, fiber: 10 },
+  // Food classes are labels only — ticking one never changes the nutrient grams
+  // (it used to add fixed grams, which inflated calories after an AI estimate).
+  const toggleCalorieClass = (cls: CalorieClass) => {
+    setFormData(prev => ({
+      ...prev,
+      calorie_classes: prev.calorie_classes.includes(cls)
+        ? prev.calorie_classes.filter(c => c !== cls)
+        : [...prev.calorie_classes, cls],
+    }));
   };
 
-  const toggleCalorieClass = (cls: CalorieClass) => {
-    setFormData(prev => {
-      const isRemoving = prev.calorie_classes.includes(cls);
-      const newClasses = isRemoving
-        ? prev.calorie_classes.filter(c => c !== cls)
-        : [...prev.calorie_classes, cls];
+  /** The calories that will be saved: typed total, else the total worked out from nutrients. */
+  const effectiveCalories = formData.calories
+    ? parseInt(formData.calories, 10) || 0
+    : calculatedCalories;
 
-      const defaults = defaultGrams[cls];
-      const currentCarbs = parseFloat(prev.carbs_grams) || 0;
-      const currentProtein = parseFloat(prev.protein_grams) || 0;
-      const currentFats = parseFloat(prev.fats_grams) || 0;
-      const currentFiber = parseFloat(prev.fiber_grams) || 0;
+  const caloriesRequired = vendor?.category === 'restaurant';
 
-      if (!isRemoving) {
-        // Adding a class - only add to the specific macro for that class
-        return {
+  const runAiEstimate = async (source: 'photo' | 'name') => {
+    if (!vendor) return;
+    setEstimatingCalories(true);
+    try {
+      if (source === 'photo') {
+        if (!imagePreview) return;
+        const response = await fetch(imagePreview);
+        const blob = await response.blob();
+        const base64Image = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(reader.result as string);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        const { data, error } = await supabase.functions.invoke('estimate-calories-from-image', {
+          body: { imageUrl: base64Image },
+        });
+        if (error) throw error;
+        if (!data?.success) throw new Error(data?.error || 'Failed to estimate');
+        const validFoodClasses = (data.food_classes || []).filter(
+          (c: string) => ['carbs', 'protein', 'fats', 'fiber'].includes(c),
+        ) as CalorieClass[];
+        const validNutrientTags = (data.nutrient_tags || []).filter(
+          (t: string) => ['water-rich', 'vitamin-rich', 'mineral-rich'].includes(t),
+        ) as NutrientTag[];
+        setFormData(prev => ({
           ...prev,
-          calorie_classes: newClasses,
-          carbs_grams: defaults.carbs > 0 ? (currentCarbs + defaults.carbs).toString() : prev.carbs_grams,
-          protein_grams: defaults.protein > 0 ? (currentProtein + defaults.protein).toString() : prev.protein_grams,
-          fats_grams: defaults.fats > 0 ? (currentFats + defaults.fats).toString() : prev.fats_grams,
-          fiber_grams: defaults.fiber > 0 ? (currentFiber + defaults.fiber).toString() : prev.fiber_grams,
-        };
+          calories: data.calories?.toString() || prev.calories,
+          protein_grams: data.protein_grams?.toString() || prev.protein_grams,
+          carbs_grams: data.carbs_grams?.toString() || prev.carbs_grams,
+          fats_grams: data.fats_grams?.toString() || prev.fats_grams,
+          fiber_grams: data.fiber_grams?.toString() || prev.fiber_grams,
+          calorie_classes: validFoodClasses.length > 0 ? validFoodClasses : prev.calorie_classes,
+          nutrient_tags: validNutrientTags.length > 0 ? validNutrientTags : prev.nutrient_tags,
+        }));
+      } else {
+        const { data, error } = await supabase.functions.invoke('estimate-nutrition', {
+          body: {
+            name: formData.name,
+            description: formData.description,
+            serving_unit: SERVING_UNIT_FROM_SELLING_UNIT[formData.portion_unit] || formData.serving_unit,
+            category: vendor.category,
+          },
+        });
+        if (error) throw error;
+        const n = data?.nutrition;
+        if (!n) throw new Error(data?.error || 'Failed to estimate');
+        setFormData(prev => {
+          const derived = deriveCalorieClasses(
+            Number(n.carbs_grams) || 0, Number(n.protein_grams) || 0,
+            Number(n.fats_grams) || 0, Number(n.fiber_grams) || 0,
+          );
+          return {
+            ...prev,
+            calories: n.calories?.toString() ?? prev.calories,
+            protein_grams: n.protein_grams?.toString() ?? prev.protein_grams,
+            carbs_grams: n.carbs_grams?.toString() ?? prev.carbs_grams,
+            fats_grams: n.fats_grams?.toString() ?? prev.fats_grams,
+            fiber_grams: n.fiber_grams?.toString() ?? prev.fiber_grams,
+            serving_size_grams: n.serving_size_grams?.toString() || prev.serving_size_grams,
+            calorie_classes: prev.calorie_classes.length > 0 ? prev.calorie_classes : derived,
+          };
+        });
       }
-
-      // Removing a class - only subtract from the specific macro for that class
-      return {
-        ...prev,
-        calorie_classes: newClasses,
-        carbs_grams: defaults.carbs > 0 ? Math.max(0, currentCarbs - defaults.carbs).toString() : prev.carbs_grams,
-        protein_grams: defaults.protein > 0 ? Math.max(0, currentProtein - defaults.protein).toString() : prev.protein_grams,
-        fats_grams: defaults.fats > 0 ? Math.max(0, currentFats - defaults.fats).toString() : prev.fats_grams,
-        fiber_grams: defaults.fiber > 0 ? Math.max(0, currentFiber - defaults.fiber).toString() : prev.fiber_grams,
-      };
-    });
+      toast({
+        title: 'Calories filled in by AI',
+        description: 'Please check the numbers and adjust anything that looks wrong for your portion.',
+      });
+    } catch (err: any) {
+      toast({ title: 'Estimation failed', description: err.message, variant: 'destructive' });
+    } finally {
+      setEstimatingCalories(false);
+    }
   };
 
   useEffect(() => {
@@ -370,32 +476,38 @@ export default function VendorMenu() {
     fetchOutletOverrides();
   }, [selectedOutletId]);
 
-  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const picked = input.files?.[0];
+    input.value = ''; // allow picking the same photo again
+    if (!picked) return;
 
-    // Validate file type
-    if (!file.type.startsWith('image/')) {
-      toast({
-        title: 'Invalid file type',
-        description: 'Please select an image file',
-        variant: 'destructive',
-      });
+    if (!picked.type.startsWith('image/')) {
+      toast({ title: 'Invalid file type', description: 'Please choose a photo.', variant: 'destructive' });
+      return;
+    }
+    // Phone photos are large — accept them and shrink before upload.
+    if (picked.size > 25 * 1024 * 1024) {
+      toast({ title: 'Photo too large', description: 'Please choose a photo under 25MB.', variant: 'destructive' });
       return;
     }
 
-    // Validate file size (max 5MB)
-    if (file.size > 5 * 1024 * 1024) {
-      toast({
-        title: 'File too large',
-        description: 'Please select an image under 5MB',
-        variant: 'destructive',
-      });
-      return;
+    setProcessingImage(true);
+    try {
+      const { file } = await compressImage(picked);
+      if (file.size > 5 * 1024 * 1024) {
+        toast({
+          title: "Couldn't shrink this photo",
+          description: 'Please try a JPG or PNG photo, or take a new one with the camera button.',
+          variant: 'destructive',
+        });
+        return;
+      }
+      setImageFile(file);
+      setImagePreview(URL.createObjectURL(file));
+    } finally {
+      setProcessingImage(false);
     }
-
-    setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
   };
 
   const removeImage = () => {
@@ -404,6 +516,9 @@ export default function VendorMenu() {
     setFormData(prev => ({ ...prev, image_url: '' }));
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = '';
     }
   };
 
@@ -436,19 +551,60 @@ export default function VendorMenu() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!vendor) return;
-
-    // Require cuisine category for restaurant menu items
-    if (vendor.category === 'restaurant' && !formData.cuisine_category_id) {
-      toast({
+  /** Returns the first problem (and which step it is on), or null if the item can be saved. */
+  const validateForm = (): { step: StepId; title: string; description: string } | null => {
+    if (!vendor) return null;
+    if (!formData.name.trim()) {
+      return { step: 'basics', title: `${labels.nameLabel} required`, description: `Please enter the ${labels.itemSingular} name.` };
+    }
+    const price = parseFloat(formData.price);
+    if (formData.price === '' || !Number.isFinite(price) || price < 0) {
+      return { step: 'basics', title: 'Price required', description: 'Please enter the selling price in ₦.' };
+    }
+    if (vendor.category === 'restaurant' && cuisineCategories.length > 0 && !formData.cuisine_category_id) {
+      return {
+        step: 'basics',
         title: 'Cuisine category required',
         description: 'Please select the cuisine/food category this item belongs to so customers can discover it.',
-        variant: 'destructive',
-      });
+      };
+    }
+    if (caloriesRequired && !(effectiveCalories > 0)) {
+      return {
+        step: 'calories',
+        title: 'Calories required',
+        description: 'FastCalories customers track every meal. Tap "Fill with AI" or enter the calories before saving.',
+      };
+    }
+    return null;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vendor || saving) return;
+
+    // Pressing "Go"/Enter on a phone keyboard moves to the next step instead of saving early.
+    if (!editingProduct && stepIndex < steps.length - 1) {
+      goToStep(stepIndex + 1);
       return;
     }
+
+    const problem = validateForm();
+    if (problem) {
+      const idx = steps.findIndex(st => st.id === problem.step);
+      if (idx >= 0) goToStep(idx);
+      toast({ title: problem.title, description: problem.description, variant: 'destructive' });
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveProduct();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveProduct = async () => {
+    if (!vendor) return;
 
     // Upload the photo first. If it fails, stop and let the vendor decide —
     // never save the item silently without the photo they chose.
@@ -475,9 +631,17 @@ export default function VendorMenu() {
 
 
       // Use auto-calculated calories if no manual override, or if manual is empty
-      const finalCalories = formData.calories 
-        ? parseInt(formData.calories) 
-        : (calculatedCalories > 0 ? calculatedCalories : null);
+      const finalCalories = effectiveCalories > 0 ? effectiveCalories : null;
+
+      // Pre-order notice is set once (in minutes, read by the ordering engine);
+      // the customer screens still read whole days, so keep that column in sync.
+      const leadMinutes = parseInt(orderingRules.preorder_lead_minutes, 10);
+      const preorderLeadDays =
+        orderingRules.order_mode === 'instant'
+          ? null
+          : leadMinutes > 0
+            ? Math.max(1, Math.ceil(leadMinutes / 1440))
+            : (formData.preorder_lead_days ? parseInt(formData.preorder_lead_days, 10) : null);
 
       const discountPrice = formData.discount_price ? parseFloat(formData.discount_price) : null;
       const inStorePrice = formData.in_store_price ? parseFloat(formData.in_store_price) : null;
@@ -489,7 +653,9 @@ export default function VendorMenu() {
         price: parseFloat(formData.price),
         discount_price: discountPrice && discountPrice < parseFloat(formData.price) ? discountPrice : null,
         in_store_price: inStorePrice && inStorePrice > 0 ? inStorePrice : null,
-        serving_unit: vendor.category === 'restaurant' ? formData.serving_unit : null,
+        serving_unit: vendor.category === 'restaurant'
+          ? (SERVING_UNIT_FROM_SELLING_UNIT[formData.portion_unit] || formData.serving_unit)
+          : null,
         serving_size_grams: formData.serving_size_grams ? parseFloat(formData.serving_size_grams) : null,
         calories: finalCalories,
         protein_grams: formData.protein_grams ? parseFloat(formData.protein_grams) : null,
@@ -505,10 +671,7 @@ export default function VendorMenu() {
         portion_unit: formData.portion_unit || 'plate',
         allows_fractional_qty: formData.allows_fractional_qty,
         base_portion_size: formData.base_portion_size ? parseFloat(formData.base_portion_size) : 1,
-        preorder_lead_days:
-          formData.fulfillment_type === 'preorder' && formData.preorder_lead_days
-            ? parseInt(formData.preorder_lead_days, 10)
-            : null,
+        preorder_lead_days: preorderLeadDays,
         // Shared ordering rules (sale unit, quantity, pre-order windows).
         ...orderingRulesToProductData(orderingRules, vendor.category === 'pharmacy'),
       };
@@ -565,6 +728,7 @@ export default function VendorMenu() {
       }
 
 
+      if (!editingProduct) clearDraft();
       setDialogOpen(false);
       resetForm();
       fetchData();
@@ -625,7 +789,12 @@ export default function VendorMenu() {
       fulfillment_type: ((product as any).fulfillment_type as 'instant' | 'preorder') || 'instant',
       preorder_lead_days: (product as any).preorder_lead_days?.toString() || '',
     });
-    setOrderingRules(orderingRulesFromProduct(product as any));
+    const rules = orderingRulesFromProduct(product as any);
+    // Older items only stored pre-order notice in days — show it in the single lead-time control.
+    if (rules.order_mode !== 'instant' && !rules.preorder_lead_minutes && (product as any).preorder_lead_days) {
+      rules.preorder_lead_minutes = String(Number((product as any).preorder_lead_days) * 1440);
+    }
+    setOrderingRules(rules);
     // Load existing portion/size options
     const { data: portionRows } = await supabase
       .from('product_portions')
@@ -646,6 +815,8 @@ export default function VendorMenu() {
     if (product.image_url) {
       setImagePreview(product.image_url);
     }
+    setStepIndex(0);
+    setRestoredDraft(false);
     setDialogOpen(true);
   };
 
@@ -827,6 +998,9 @@ export default function VendorMenu() {
 
   const resetForm = () => {
     setEditingProduct(null);
+    setStepIndex(0);
+    setRestoredDraft(false);
+    initialSnapshotRef.current = '';
     setImageFile(null);
     setImagePreview(null);
     if (fileInputRef.current) {
@@ -896,6 +1070,77 @@ export default function VendorMenu() {
   );
 
   const labels = getCategoryLabels(vendor?.category);
+  const steps = getSteps(vendor?.category);
+  const currentStep = steps[Math.min(stepIndex, steps.length - 1)];
+  const isLastStep = stepIndex >= steps.length - 1;
+
+  const goToStep = (index: number) => {
+    setStepIndex(Math.max(0, Math.min(index, steps.length - 1)));
+    formBodyRef.current?.scrollTo({ top: 0 });
+  };
+
+  // ---- Drafts: a half-filled new item survives a closed dialog or lost signal ----
+  const draftKey = vendor ? `fc_menu_draft_${vendor.id}` : null;
+  const formSnapshot = JSON.stringify({ formData, portions, orderingRules });
+
+  const clearDraft = () => {
+    if (!draftKey) return;
+    try { localStorage.removeItem(draftKey); } catch { /* storage unavailable */ }
+  };
+
+  useEffect(() => {
+    if (!dialogOpen || editingProduct || !draftKey) return;
+    if (!formData.name.trim() && !formData.price) return; // nothing worth keeping yet
+    const t = setTimeout(() => {
+      try { localStorage.setItem(draftKey, formSnapshot); } catch { /* storage full/unavailable */ }
+    }, 600);
+    return () => clearTimeout(t);
+  }, [dialogOpen, editingProduct, draftKey, formSnapshot]);
+
+  // Remember what the form looked like when it opened, to warn before losing edits.
+  useEffect(() => {
+    if (dialogOpen && !initialSnapshotRef.current) {
+      const t = setTimeout(() => { initialSnapshotRef.current = formSnapshot; }, 0);
+      return () => clearTimeout(t);
+    }
+  }, [dialogOpen, formSnapshot]);
+
+  const openAddDialog = () => {
+    resetForm();
+    if (draftKey) {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (raw) {
+          const draft = JSON.parse(raw);
+          if (draft?.formData) setFormData(prev => ({ ...prev, ...draft.formData, image_url: '' }));
+          if (Array.isArray(draft?.portions)) setPortions(draft.portions.map((pt: PortionDraft) => ({ ...pt, id: undefined })));
+          if (draft?.orderingRules) setOrderingRules({ ...emptyOrderingRulesDraft(), ...draft.orderingRules });
+          setRestoredDraft(true);
+        }
+      } catch { /* corrupt draft — ignore */ }
+    }
+    setDialogOpen(true);
+  };
+
+  const startFresh = () => {
+    clearDraft();
+    resetForm();
+    initialSnapshotRef.current = '';
+  };
+
+  const closeDialog = () => {
+    const dirty = initialSnapshotRef.current !== '' && initialSnapshotRef.current !== formSnapshot;
+    if (editingProduct && dirty && !window.confirm('Discard your changes to this item?')) return;
+    if (!editingProduct && dirty && (formData.name.trim() || formData.price)) {
+      toast({ title: 'Saved as draft', description: `Tap "${labels.addButton}" to continue where you stopped.` });
+    }
+    setDialogOpen(false);
+    resetForm();
+  };
+
+  const needsCaloriesCount = vendor?.category === 'restaurant'
+    ? regularProducts.filter(p => !(Number(p.calories) > 0)).length
+    : 0;
 
   if (authLoading || loading || permLoading || !outletReady) {
     return (
@@ -922,18 +1167,18 @@ export default function VendorMenu() {
 
   return (
     <VendorLayout vendorName={vendor?.name} permissions={permissions} onOutletChange={setSelectedOutletId}>
-      <div className="p-6 space-y-6">
+      <div className="p-4 sm:p-6 space-y-4 sm:space-y-6">
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <h1 className="text-2xl font-bold text-foreground">{labels.pageTitle}</h1>
               <p className="text-muted-foreground">{products.length} {labels.itemPlural}</p>
             </div>
-            <Button className="gap-2" onClick={() => {
+            <Button className="h-11 gap-2" onClick={() => {
               if (vendor?.category === 'pharmacy') {
                 setDrugSearchOpen(true);
               } else {
-                setDialogOpen(true);
+                openAddDialog();
               }
             }}>
               <Plus className="w-4 h-4" />
@@ -941,216 +1186,173 @@ export default function VendorMenu() {
             </Button>
           </div>
 
-          {/* Product Add/Edit Dialog - only mount when open to avoid Radix compose-refs infinite loop */}
+          {/* Product Add/Edit — full screen on phones, one short step at a time.
+              Only mount when open to avoid Radix compose-refs infinite loop */}
           {dialogOpen && (
-            <Dialog open onOpenChange={(open) => {
-              if (!open) { setDialogOpen(false); resetForm(); }
-            }}>
-              <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
-                <DialogHeader>
-                  <DialogTitle>
+            <Dialog open onOpenChange={(open) => { if (!open) closeDialog(); }}>
+              <DialogContent
+                onInteractOutside={(e) => e.preventDefault()}
+                className="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-0 rounded-none p-0 sm:h-auto sm:max-h-[90vh] sm:max-w-lg sm:rounded-lg [&_input:not([type=file])]:h-11 [&_input]:text-base sm:[&_input]:text-sm [&_textarea]:text-base sm:[&_textarea]:text-sm [&_button[role=combobox]]:h-11"
+              >
+                <DialogHeader className="space-y-2 border-b px-4 pb-3 pt-4 pr-12 text-left">
+                  <DialogTitle className="text-base">
                     {editingProduct ? labels.dialogTitleEdit : labels.dialogTitleAdd}
                   </DialogTitle>
+                  {/* Step tabs — tap any step to jump to it */}
+                  <div className="flex gap-1.5">
+                    {steps.map((st, i) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => goToStep(i)}
+                        className="flex-1 text-left"
+                        aria-current={i === stepIndex ? 'step' : undefined}
+                      >
+                        <span className={`block h-1.5 rounded-full ${i <= stepIndex ? 'bg-primary' : 'bg-muted'}`} />
+                        <span className={`mt-1 block truncate text-[11px] ${i === stepIndex ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>
+                          {i + 1}. {st.title}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </DialogHeader>
-                <form onSubmit={handleSubmit} className="space-y-4">
+
+                <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+                  <div ref={formBodyRef} className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+                  {restoredDraft && !editingProduct && stepIndex === 0 && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
+                      <span>We kept your unsaved {labels.itemSingular}. Photos need to be added again.</span>
+                      <Button type="button" variant="ghost" size="sm" onClick={startFresh}>Start fresh</Button>
+                    </div>
+                  )}
+
+                  {/* ================= STEP: BASICS ================= */}
+                  {currentStep.id === 'basics' && (
+                    <>
+                  {vendor?.category === 'pharmacy' && (
+                    <div className="space-y-2">
+                      {formData.drug_database_id && (
+                        <p className="text-xs text-calorie-low">✅ Linked to central drug database</p>
+                      )}
+                      <Button type="button" variant="outline" className="h-11 w-full gap-2" onClick={() => setDrugSearchOpen(true)}>
+                        <Search className="w-4 h-4" />
+                        {formData.drug_database_id ? 'Change Drug from Database' : 'Find Drug in Database'}
+                      </Button>
+                    </div>
+                  )}
+
+                  {/* Photo — camera or gallery; big phone photos are shrunk automatically */}
+                  <div className="space-y-2">
+                    <Label>Photo</Label>
+                    <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageSelect} className="hidden" />
+                    <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" onChange={handleImageSelect} className="hidden" />
+                    {imagePreview ? (
+                      <div className="relative h-44 w-full overflow-hidden rounded-lg bg-secondary">
+                        <img src={imagePreview} alt="Product preview" className="h-full w-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={removeImage}
+                          aria-label="Remove photo"
+                          className="absolute right-2 top-2 flex h-10 w-10 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={processingImage}
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-border hover:border-primary/50 hover:bg-primary/5"
+                        >
+                          {processingImage ? <Loader2 className="w-7 h-7 animate-spin text-muted-foreground" /> : <Camera className="w-7 h-7 text-muted-foreground" />}
+                          <span className="text-sm text-muted-foreground">Take photo</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={processingImage}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-border hover:border-primary/50 hover:bg-primary/5"
+                        >
+                          <ImagePlus className="w-7 h-7 text-muted-foreground" />
+                          <span className="text-sm text-muted-foreground">From gallery</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="space-y-2">
                     <Label htmlFor="name">{labels.nameLabel} *</Label>
                     <Input
                       id="name"
                       value={formData.name}
                       onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                      required
+                      enterKeyHint="next"
+                      autoComplete="off"
+                    />
+                  </div>
+
+                  {/* Cuisine Category */}
+                  {vendor?.category === 'restaurant' && cuisineCategories.length > 0 && (
+                    <div className="space-y-2">
+                      <Label className="flex items-center gap-1.5">
+                        <ChefHat className="w-4 h-4" /> Cuisine Category <span className="text-destructive">*</span>
+                      </Label>
+                      <Select
+                        value={formData.cuisine_category_id || ''}
+                        onValueChange={(val) => setFormData({ ...formData, cuisine_category_id: val })}
+                      >
+                        <SelectTrigger className={!formData.cuisine_category_id ? 'border-destructive/60' : ''}>
+                          <SelectValue placeholder="Select cuisine category" />
+                        </SelectTrigger>
+                        <SelectContent className="max-h-[60vh]">
+                          {cuisineCategories.filter(c => !c.parent_id).map(parent => {
+                            const subs = cuisineCategories.filter(c => c.parent_id === parent.id);
+                            if (subs.length === 0) {
+                              return <SelectItem key={parent.id} value={parent.id} className="py-2.5">{parent.icon} {parent.name}</SelectItem>;
+                            }
+                            return (
+                              <SelectGroup key={parent.id}>
+                                <SelectLabel className="text-xs font-semibold">{parent.icon} {parent.name}</SelectLabel>
+                                {subs.map(sub => (
+                                  <SelectItem key={sub.id} value={sub.id} className="py-2.5">{sub.icon} {sub.name}</SelectItem>
+                                ))}
+                              </SelectGroup>
+                            );
+                          })}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">Helps customers find this dish when browsing by food type.</p>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <Label htmlFor="price">Price (₦) *</Label>
+                    <Input
+                      id="price"
+                      type="number"
+                      inputMode="decimal"
+                      enterKeyHint="next"
+                      value={formData.price}
+                      onChange={(e) => setFormData({ ...formData, price: e.target.value })}
+                      min="0"
                     />
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="description">Description</Label>
+                    <Label htmlFor="description">Description <span className="font-normal text-muted-foreground">(optional)</span></Label>
                     <Textarea
                       id="description"
                       value={formData.description}
                       onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                       rows={2}
+                      placeholder={vendor?.category === 'restaurant' ? 'e.g. Smoky party jollof with 2 pieces of chicken' : undefined}
                     />
                   </div>
 
-                  {/* Image Upload */}
-                  <div className="space-y-2">
-                    <Label>Product Image</Label>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageSelect}
-                      className="hidden"
-                    />
-                    {imagePreview ? (
-                      <div className="space-y-3">
-                        <div className="relative w-full h-40 rounded-lg overflow-hidden bg-secondary">
-                          <img
-                            src={imagePreview}
-                            alt="Product preview"
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={removeImage}
-                            className="absolute top-2 right-2 p-1.5 rounded-full bg-background/80 hover:bg-background text-foreground shadow-sm"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                        {/* AI Estimate Calories Button - Only for restaurants */}
-                        {vendor?.category === 'restaurant' && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="w-full gap-2"
-                            disabled={estimatingCalories}
-                            onClick={async () => {
-                              if (!imagePreview) return;
-                              setEstimatingCalories(true);
-                              try {
-                                // Convert blob URL to base64 data URL
-                                const response = await fetch(imagePreview);
-                                const blob = await response.blob();
-                                const reader = new FileReader();
-                                const base64Promise = new Promise<string>((resolve, reject) => {
-                                  reader.onloadend = () => resolve(reader.result as string);
-                                  reader.onerror = reject;
-                                  reader.readAsDataURL(blob);
-                                });
-                                const base64Image = await base64Promise;
-                                
-                                const { data, error } = await supabase.functions.invoke('estimate-calories-from-image', {
-                                  body: { imageUrl: base64Image }
-                                });
-                                if (error) throw error;
-                                if (data?.success) {
-                                  // Map AI food_classes to CalorieClass type
-                                  const validFoodClasses = (data.food_classes || []).filter(
-                                    (c: string) => ['carbs', 'protein', 'fats', 'fiber'].includes(c)
-                                  ) as CalorieClass[];
-                                  
-                                  // Map AI nutrient_tags to NutrientTag type
-                                  const validNutrientTags = (data.nutrient_tags || []).filter(
-                                    (t: string) => ['water-rich', 'vitamin-rich', 'mineral-rich'].includes(t)
-                                  ) as NutrientTag[];
-                                  
-                                  setFormData(prev => ({
-                                    ...prev,
-                                    calories: data.calories?.toString() || prev.calories,
-                                    protein_grams: data.protein_grams?.toString() || prev.protein_grams,
-                                    carbs_grams: data.carbs_grams?.toString() || prev.carbs_grams,
-                                    fats_grams: data.fats_grams?.toString() || prev.fats_grams,
-                                    fiber_grams: data.fiber_grams?.toString() || prev.fiber_grams,
-                                    calorie_classes: validFoodClasses.length > 0 ? validFoodClasses : prev.calorie_classes,
-                                    nutrient_tags: validNutrientTags.length > 0 ? validNutrientTags : prev.nutrient_tags,
-                                  }));
-                                  
-                                  const detectedItems = [];
-                                  if (validFoodClasses.length > 0) detectedItems.push(`Food classes: ${validFoodClasses.join(', ')}`);
-                                  if (validNutrientTags.length > 0) detectedItems.push(`Nutrient tags: ${validNutrientTags.join(', ')}`);
-                                  
-                                  toast({ 
-                                    title: 'AI estimation complete', 
-                                    description: detectedItems.length > 0 
-                                      ? `${detectedItems.join('. ')}. Please review and adjust if needed.`
-                                      : 'Nutritional values have been filled in. Please review and adjust if needed.' 
-                                  });
-                                } else {
-                                  throw new Error(data?.error || 'Failed to estimate');
-                                }
-                              } catch (err: any) {
-                                toast({ title: 'Estimation failed', description: err.message, variant: 'destructive' });
-                              } finally {
-                                setEstimatingCalories(false);
-                              }
-                            }}
-                          >
-                            {estimatingCalories ? (
-                              <><Loader2 className="w-4 h-4 animate-spin" /> Analyzing...</>
-                            ) : (
-                              <><Sparkles className="w-4 h-4" /> Estimate Calories with AI</>
-                            )}
-                          </Button>
-                        )}
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="w-full h-32 border-2 border-dashed border-border rounded-lg flex flex-col items-center justify-center gap-2 hover:border-primary/50 hover:bg-primary/5 transition-colors"
-                      >
-                        <ImagePlus className="w-8 h-8 text-muted-foreground" />
-                        <span className="text-sm text-muted-foreground">Click to upload image</span>
-                        <span className="text-xs text-muted-foreground">Max 5MB</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-2">
-                      <Label htmlFor="price">Price (₦) *</Label>
-                      <Input
-                        id="price"
-                        type="number"
-                        value={formData.price}
-                        onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-                        required
-                        min="0"
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="discount_price">Discount Price (₦)</Label>
-                      <Input
-                        id="discount_price"
-                        type="number"
-                        value={formData.discount_price}
-                        onChange={(e) => setFormData({ ...formData, discount_price: e.target.value })}
-                        placeholder="Optional"
-                        min="0"
-                      />
-                      {formData.discount_price && formData.price && parseFloat(formData.discount_price) < parseFloat(formData.price) && (
-                        <p className="text-xs text-calorie-low font-medium">
-                          {Math.round(((parseFloat(formData.price) - parseFloat(formData.discount_price)) / parseFloat(formData.price)) * 100)}% off
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 rounded-lg border border-dashed border-primary/30 bg-primary/5 p-3">
-                    <Label htmlFor="in_store_price" className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-primary">
-                      🏪 In-Store (POS) Price (₦)
-                    </Label>
-                    <Input
-                      id="in_store_price"
-                      type="number"
-                      value={formData.in_store_price}
-                      onChange={(e) => setFormData({ ...formData, in_store_price: e.target.value })}
-                      placeholder="Leave blank to use online price"
-                      min="0"
-                    />
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      Optional. If your counter price differs from your online price (e.g. online includes commission), set it here. Used by the POS when the outlet's pricing mode is set to <strong>Per-item</strong>.
-                    </p>
-                  </div>
                   {vendor?.category === 'pharmacy' && (
-                    <div className="border-t pt-4 space-y-3">
-                      <p className="text-sm font-medium flex items-center gap-2">
-                        <Pill className="w-4 h-4 text-primary" /> Pharmacy Settings
-                      </p>
-                      
-                      {formData.drug_database_id && (
-                        <p className="text-xs text-calorie-low">✅ Linked to central drug database</p>
-                      )}
-                      
-                      <Button type="button" variant="outline" size="sm" className="w-full gap-2" onClick={() => setDrugSearchOpen(true)}>
-                        <Search className="w-4 h-4" />
-                        Change Drug from Database
-                      </Button>
-                      
+                    <>
                       <div className="space-y-1">
                         <Label className="text-sm">Medicine Classification</Label>
                         <Select
@@ -1165,14 +1367,14 @@ export default function VendorMenu() {
                         >
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="otc">🟢 OTC / general sale — No prescription required</SelectItem>
-                            <SelectItem value="pharmacist_review">🔵 Pharmacist review — a pharmacist checks before dispensing</SelectItem>
-                            <SelectItem value="prescription">🟡 Prescription required</SelectItem>
-                            <SelectItem value="controlled">🔴 Controlled drug — prescription + verification</SelectItem>
-                            <SelectItem value="restricted">⛔ Restricted — not orderable on WhatsApp</SelectItem>
+                            <SelectItem value="otc" className="py-2.5">🟢 OTC — no prescription needed</SelectItem>
+                            <SelectItem value="pharmacist_review" className="py-2.5">🔵 Pharmacist review</SelectItem>
+                            <SelectItem value="prescription" className="py-2.5">🟡 Prescription required</SelectItem>
+                            <SelectItem value="controlled" className="py-2.5">🔴 Controlled drug</SelectItem>
+                            <SelectItem value="restricted" className="py-2.5">⛔ Restricted — not on WhatsApp</SelectItem>
                           </SelectContent>
                         </Select>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-[12px] text-muted-foreground">
                           {formData.medicine_classification === 'otc'
                             ? 'Customers can buy this immediately.'
                             : formData.medicine_classification === 'pharmacist_review'
@@ -1187,7 +1389,7 @@ export default function VendorMenu() {
 
                       <div className="grid grid-cols-2 gap-2">
                         <div className="space-y-1">
-                          <Label className="text-sm">Target Age Group</Label>
+                          <Label className="text-sm">Age Group</Label>
                           <Select value={formData.target_age_group} onValueChange={v => setFormData({ ...formData, target_age_group: v })}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
@@ -1221,11 +1423,243 @@ export default function VendorMenu() {
                           </Select>
                         </div>
                       </div>
+                    </>
+                  )}
+                    </>
+                  )}
 
+                  {/* ================= STEP: CALORIES / NUTRITION ================= */}
+                  {currentStep.id === 'calories' && (
+                    <>
+                  {/* One AI button: uses the photo when there is one, otherwise the name */}
+                  <div className="space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
+                    <p className="text-sm font-medium">
+                      {caloriesRequired ? 'Calories are required for every meal.' : 'Nutrition is optional for store items.'}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Let AI fill it in from your {imagePreview ? 'photo' : 'meal name'}, then check the numbers.
+                    </p>
+                    <Button
+                      type="button"
+                      className="h-11 w-full gap-2"
+                      disabled={estimatingCalories || (!imagePreview && !formData.name.trim())}
+                      onClick={() => runAiEstimate(imagePreview ? 'photo' : 'name')}
+                    >
+                      {estimatingCalories
+                        ? <><Loader2 className="w-4 h-4 animate-spin" /> Working it out...</>
+                        : <><Sparkles className="w-4 h-4" /> Fill with AI</>}
+                    </Button>
+                    {imagePreview && formData.name.trim() && !estimatingCalories && (
+                      <button
+                        type="button"
+                        className="w-full py-1 text-center text-xs text-primary underline-offset-2 hover:underline"
+                        onClick={() => runAiEstimate('name')}
+                      >
+                        Estimate from the meal name instead (also fills serving size)
+                      </button>
+                    )}
+                    {!imagePreview && !formData.name.trim() && (
+                      <p className="text-[12px] text-muted-foreground">Add a photo or name in step 1 first.</p>
+                    )}
+                  </div>
+
+                  {/* Total calories — the number customers track */}
+                  <div className={`rounded-xl border p-3 ${caloriesRequired && !(effectiveCalories > 0) ? 'border-destructive/50' : ''}`}>
+                    <Label htmlFor="calories" className="flex items-center gap-1.5">
+                      <Flame className="w-4 h-4 text-primary" /> Total calories (kcal){caloriesRequired && ' *'}
+                    </Label>
+                    <Input
+                      id="calories"
+                      type="number"
+                      inputMode="numeric"
+                      className="mt-2"
+                      value={formData.calories}
+                      onChange={(e) => setFormData({ ...formData, calories: e.target.value })}
+                      placeholder={calculatedCalories > 0 ? `${calculatedCalories} (from nutrients below)` : 'e.g. 650'}
+                    />
+                    <p className="mt-1 text-[12px] text-muted-foreground">
+                      {formData.calories
+                        ? `Will save ${parseInt(formData.calories, 10) || 0} kcal.`
+                        : calculatedCalories > 0
+                          ? `Will save ${calculatedCalories} kcal, worked out from the nutrients below.`
+                          : 'Type the total, or fill in the nutrients below and we work it out.'}
+                    </p>
+                    {formData.calories && calculatedCalories > 0 &&
+                      Math.abs(parseInt(formData.calories, 10) - calculatedCalories) > calculatedCalories * 0.2 && (
+                      <p className="mt-1 flex items-start gap-1 text-[12px] text-warning">
+                        <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" />
+                        The nutrients add up to {calculatedCalories} kcal — please double-check.
+                      </p>
+                    )}
+                  </div>
+
+                  {vendor?.category === 'restaurant' && (
+                    <div className="space-y-1">
+                      <Label htmlFor="serving_size_grams">Serving size (grams)</Label>
+                      <Input
+                        id="serving_size_grams"
+                        type="number"
+                        inputMode="numeric"
+                        value={formData.serving_size_grams}
+                        onChange={(e) => setFormData({ ...formData, serving_size_grams: e.target.value })}
+                        placeholder="e.g. 350"
+                        min="1"
+                      />
+                      <p className="text-[12px] text-muted-foreground">Weight of one portion — helps track calories accurately.</p>
+                    </div>
+                  )}
+
+                  <div>
+                    <p className="mb-2 text-sm font-medium">Nutrients (grams)</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      {([
+                        { key: 'carbs_grams', label: 'Carbs', factor: 4 },
+                        { key: 'protein_grams', label: 'Protein', factor: 4 },
+                        { key: 'fats_grams', label: 'Fats', factor: 9 },
+                        { key: 'fiber_grams', label: 'Fiber', factor: 2 },
+                      ] as const).map(({ key, label, factor }) => (
+                        <div key={key} className="space-y-1">
+                          <Label htmlFor={key} className="text-xs">{label} (g)</Label>
+                          <Input
+                            id={key}
+                            type="number"
+                            inputMode="decimal"
+                            step="0.1"
+                            value={formData[key]}
+                            onChange={(e) => setFormData({ ...formData, [key]: e.target.value })}
+                          />
+                          {formData[key] && (
+                            <p className="text-[11px] text-muted-foreground">= {Math.round((parseFloat(formData[key]) || 0) * factor)} kcal</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Food Classes - Only show for restaurants */}
+                  {vendor?.category === 'restaurant' && (
+                    <div>
+                      <p className="mb-2 text-sm font-medium">Food classes</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          { id: 'carbs' as CalorieClass, label: 'Carbohydrate', icon: Wheat },
+                          { id: 'protein' as CalorieClass, label: 'Protein', icon: Drumstick },
+                          { id: 'fats' as CalorieClass, label: 'Fat', icon: Droplets },
+                          { id: 'fiber' as CalorieClass, label: 'Fiber', icon: Leaf },
+                        ]).map(({ id, label, icon: Icon }) => (
+                          <label
+                            key={id}
+                            className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 transition-colors ${
+                              formData.calorie_classes.includes(id)
+                                ? 'bg-primary/10 border-primary text-primary'
+                                : 'bg-muted/50 border-border hover:border-primary/50'
+                            }`}
+                          >
+                            <Checkbox
+                              checked={formData.calorie_classes.includes(id)}
+                              onCheckedChange={() => toggleCalorieClass(id)}
+                            />
+                            <Icon className="w-4 h-4" />
+                            <span className="text-sm">{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Nutrient Tags - restaurants and markets */}
+                  {(vendor?.category === 'restaurant' || vendor?.category === 'market') && (
+                    <div>
+                      <p className="mb-2 text-sm font-medium">Nutrient tags</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          { id: 'water-rich' as NutrientTag, label: 'Water-rich', icon: Droplet, color: 'text-nutrient-water' },
+                          { id: 'vitamin-rich' as NutrientTag, label: 'Vitamin-rich', icon: Apple, color: 'text-nutrient-vitamin' },
+                          { id: 'mineral-rich' as NutrientTag, label: 'Mineral-rich', icon: Gem, color: 'text-nutrient-mineral' },
+                        ]).map(({ id, label, icon: Icon, color }) => (
+                          <label
+                            key={id}
+                            className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 transition-colors ${
+                              formData.nutrient_tags.includes(id)
+                                ? 'bg-primary/10 border-primary text-primary'
+                                : 'bg-muted/50 border-border hover:border-primary/50'
+                            }`}
+                          >
+                            <Checkbox
+                              checked={formData.nutrient_tags.includes(id)}
+                              onCheckedChange={() => toggleNutrientTag(id)}
+                            />
+                            <Icon className={`w-4 h-4 ${formData.nutrient_tags.includes(id) ? '' : color}`} />
+                            <span className="text-sm">{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                    </>
+                  )}
+
+                  {/* ================= SELLING UNIT (restaurant: own step; market: in extras) ================= */}
+                  {(currentStep.id === 'sizes' || (currentStep.id === 'extras' && vendor?.category === 'market')) && (
+                  <div className="space-y-2 rounded-lg border p-3">
+                    <Label>How is this sold?</Label>
+                    <Select
+                      value={formData.portion_unit}
+                      onValueChange={(unit) =>
+                        setFormData({
+                          ...formData,
+                          portion_unit: unit,
+                          allows_fractional_qty: isDivisibleUnit(unit),
+                          serving_unit: (SERVING_UNIT_FROM_SELLING_UNIT[unit] as ServingUnit) || formData.serving_unit,
+                        })
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select unit" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SELLING_UNIT_OPTIONS.map(o => (
+                          <SelectItem key={o.value} value={o.value} className="py-2.5">{o.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[12px] text-muted-foreground">
+                      Customers and cashiers see “₦{Number(formData.price) || 0} / {formData.portion_unit}”.
+                    </p>
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <div>
+                        <p className="text-sm font-medium">Allow half / decimal quantities</p>
+                        <p className="text-[12px] text-muted-foreground">e.g. 0.5, 1.5, 2.25 {formData.portion_unit}</p>
+                      </div>
+                      <Switch
+                        checked={formData.allows_fractional_qty}
+                        onCheckedChange={(v) => setFormData({ ...formData, allows_fractional_qty: v })}
+                      />
+                    </div>
+                  </div>
+                  )}
+
+                  {currentStep.id === 'sizes' && vendor?.category === 'restaurant' && (
+                    <ProductPortionsEditor
+                      hideUnitPicker
+                      portionUnit={formData.portion_unit}
+                      onPortionUnitChange={(unit) => setFormData({ ...formData, portion_unit: unit })}
+                      basePortionSize={formData.base_portion_size}
+                      onBasePortionSizeChange={(size) => setFormData({ ...formData, base_portion_size: size })}
+                      portions={portions}
+                      onChange={handlePortionsChange}
+                      basePrice={formData.price}
+                      baseCalories={effectiveCalories > 0 ? String(effectiveCalories) : ''}
+                    />
+                  )}
+
+                  {/* ================= STEP: PACKS & STOCK (pharmacy) ================= */}
+                  {currentStep.id === 'stock' && vendor?.category === 'pharmacy' && (
+                    <>
                       {/* Sachet pricing — only for tablets/capsules */}
                       {(formData.dosage_form === 'tablet' || formData.dosage_form === 'capsule') && (
                         <div className="rounded-lg border border-border/60 bg-muted/30 p-3 space-y-3">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-3">
                             <div>
                               <Label className="text-sm font-medium">Also sell per sachet/strip?</Label>
                               <p className="text-xs text-muted-foreground">
@@ -1243,6 +1677,7 @@ export default function VendorMenu() {
                                 <Label className="text-xs">Price per Sachet (₦)</Label>
                                 <Input
                                   type="number"
+                                  inputMode="decimal"
                                   min="0"
                                   step="0.01"
                                   value={formData.sachet_price}
@@ -1266,6 +1701,7 @@ export default function VendorMenu() {
                                 <Label className="text-xs">{formData.sachet_unit_label.charAt(0).toUpperCase() + formData.sachet_unit_label.slice(1)}s per Pack</Label>
                                 <Input
                                   type="number"
+                                  inputMode="numeric"
                                   min="1"
                                   step="1"
                                   value={formData.sachets_per_pack}
@@ -1282,42 +1718,27 @@ export default function VendorMenu() {
                                     const pct = Math.round((diff / fullSachetCost) * 100);
                                     if (diff > 0) {
                                       return (
-                                        <p className="text-[11px] text-primary font-medium">
+                                        <p className="text-[12px] text-primary font-medium">
                                           ✓ Customers save ₦{diff.toLocaleString()} ({pct}%) by buying a pack vs {perPack} {formData.sachet_unit_label}s.
                                         </p>
                                       );
                                     } else if (diff < 0) {
                                       return (
-                                        <p className="text-[11px] text-destructive font-medium">
+                                        <p className="text-[12px] text-destructive font-medium">
                                           ⚠ Pack costs ₦{Math.abs(diff).toLocaleString()} more than {perPack} {formData.sachet_unit_label}s. Consider lowering the pack price.
                                         </p>
                                       );
                                     }
-                                    return <p className="text-[11px] text-muted-foreground">Pack price equals {perPack} × sachet price.</p>;
+                                    return <p className="text-[12px] text-muted-foreground">Pack price equals {perPack} × sachet price.</p>;
                                   }
                                   return null;
                                 })()}
                               </div>
-                              <p className="col-span-2 text-[11px] text-muted-foreground">
-                                The pack price (above) stays as the default. Customers will see a toggle to switch to per-{formData.sachet_unit_label} pricing at checkout.
+                              <p className="col-span-2 text-[12px] text-muted-foreground">
+                                The pack price stays as the default. Customers will see a toggle to switch to per-{formData.sachet_unit_label} pricing at checkout.
                               </p>
                             </div>
                           )}
-                        </div>
-                      )}
-                      
-                      {formData.medicine_classification !== 'otc' && (
-                        <div className="space-y-1">
-                          <Label className="text-sm">Pharmacist Dosage Instructions</Label>
-                          <Textarea 
-                            value={formData.pharmacist_dosage_instructions}
-                            onChange={e => setFormData({ ...formData, pharmacist_dosage_instructions: e.target.value })}
-                            placeholder="e.g. Take 1 tablet twice daily after meals"
-                            rows={2}
-                          />
-                          <p className="text-[11px] text-muted-foreground">
-                            Sent to the customer's drug reminder schedule after pharmacist approval.
-                          </p>
                         </div>
                       )}
 
@@ -1330,10 +1751,10 @@ export default function VendorMenu() {
                               <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-primary/15 text-primary">in sachets</span>
                             )}
                           </Label>
-                          <span className="text-[11px] text-muted-foreground">Auto-decrements on every sale</span>
+                          <span className="text-[12px] text-muted-foreground">Auto-decrements on every sale</span>
                         </div>
                         {formData.allows_sachet && (
-                          <p className="text-[11px] text-muted-foreground -mt-1">
+                          <p className="text-[12px] text-muted-foreground -mt-1">
                             Enter stock as <span className="font-semibold text-foreground">packs + loose {formData.sachet_unit_label}s</span>. Selling 1 pack deducts{' '}
                             <span className="font-semibold text-foreground">
                               {parseInt(formData.sachets_per_pack, 10) || '?'}
@@ -1349,12 +1770,12 @@ export default function VendorMenu() {
                             const looseSachets = totalSachets % perPack;
                             return (
                               <div className="space-y-2">
-                                {/* Pack + loose sachet inputs */}
                                 <div className="grid grid-cols-2 gap-2">
                                   <div className="space-y-1">
                                     <Label className="text-xs">Full packs in stock</Label>
                                     <Input
                                       type="number"
+                                      inputMode="numeric"
                                       min="0"
                                       value={fullPacks}
                                       onChange={e => {
@@ -1363,12 +1784,13 @@ export default function VendorMenu() {
                                       }}
                                       placeholder="e.g. 4"
                                     />
-                                    <p className="text-[10px] text-muted-foreground">1 pack = {perPack} {formData.sachet_unit_label}s</p>
+                                    <p className="text-[11px] text-muted-foreground">1 pack = {perPack} {formData.sachet_unit_label}s</p>
                                   </div>
                                   <div className="space-y-1">
                                     <Label className="text-xs">Loose {formData.sachet_unit_label}s</Label>
                                     <Input
                                       type="number"
+                                      inputMode="numeric"
                                       min="0"
                                       max={perPack - 1}
                                       value={looseSachets}
@@ -1379,17 +1801,16 @@ export default function VendorMenu() {
                                       }}
                                       placeholder="e.g. 5"
                                     />
-                                    <p className="text-[10px] text-muted-foreground">From an opened pack</p>
+                                    <p className="text-[11px] text-muted-foreground">From an opened pack</p>
                                   </div>
                                 </div>
-                                {/* Total + low-stock */}
                                 <div className="grid grid-cols-2 gap-2">
                                   <div className="rounded-md border border-border bg-background px-2 py-1.5">
-                                    <p className="text-[10px] text-muted-foreground">Total {formData.sachet_unit_label}s</p>
+                                    <p className="text-[11px] text-muted-foreground">Total {formData.sachet_unit_label}s</p>
                                     <p className="text-sm font-semibold text-foreground">
                                       {totalSachets} {formData.sachet_unit_label}{totalSachets === 1 ? '' : 's'}
                                     </p>
-                                    <p className="text-[10px] text-primary">
+                                    <p className="text-[11px] text-primary">
                                       = {fullPacks} pack{fullPacks === 1 ? '' : 's'}
                                       {looseSachets > 0 ? ` + ${looseSachets} ${formData.sachet_unit_label}${looseSachets === 1 ? '' : 's'}` : ''}
                                     </p>
@@ -1398,6 +1819,7 @@ export default function VendorMenu() {
                                     <Label className="text-xs">Low-stock alert at ({formData.sachet_unit_label}s)</Label>
                                     <Input
                                       type="number"
+                                      inputMode="numeric"
                                       min="0"
                                       value={formData.low_stock_threshold}
                                       onChange={e => setFormData({ ...formData, low_stock_threshold: e.target.value })}
@@ -1414,6 +1836,7 @@ export default function VendorMenu() {
                               <Label className="text-xs">Quantity in stock *</Label>
                               <Input
                                 type="number"
+                                inputMode="numeric"
                                 min="0"
                                 value={formData.stock_quantity}
                                 onChange={e => setFormData({ ...formData, stock_quantity: e.target.value })}
@@ -1424,6 +1847,7 @@ export default function VendorMenu() {
                               <Label className="text-xs">Low-stock alert at</Label>
                               <Input
                                 type="number"
+                                inputMode="numeric"
                                 min="0"
                                 value={formData.low_stock_threshold}
                                 onChange={e => setFormData({ ...formData, low_stock_threshold: e.target.value })}
@@ -1432,495 +1856,197 @@ export default function VendorMenu() {
                             </div>
                           </div>
                         )}
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-[12px] text-muted-foreground">
                           When stock hits 0, the drug is automatically marked unavailable. Customers see live stock levels.
                         </p>
                       </div>
-                      
-                      {formData.medicine_classification !== 'otc' && (
-                        <div className="grid grid-cols-3 gap-2">
-                          <div className="space-y-1">
-                            <Label className="text-xs">Frequency</Label>
-                            <Select value={formData.default_dosage_frequency} onValueChange={v => setFormData({ ...formData, default_dosage_frequency: v })}>
-                              <SelectTrigger><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="once_daily">Once Daily</SelectItem>
-                                <SelectItem value="twice_daily">Twice Daily</SelectItem>
-                                <SelectItem value="three_times_daily">3x Daily</SelectItem>
-                                <SelectItem value="four_times_daily">4x Daily</SelectItem>
-                                <SelectItem value="every_6_hours">Every 6hrs</SelectItem>
-                                <SelectItem value="every_8_hours">Every 8hrs</SelectItem>
-                                <SelectItem value="as_needed">As Needed</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div className="space-y-1">
-                            <Label className="text-xs">Duration (days)</Label>
-                            <Input type="number" value={formData.default_dosage_duration_days} onChange={e => setFormData({ ...formData, default_dosage_duration_days: e.target.value })} placeholder="7" />
-                          </div>
-                          <div className="space-y-1">
-                            <Label className="text-xs">Qty/dose</Label>
-                            <Input type="number" value={formData.default_quantity_per_dose} onChange={e => setFormData({ ...formData, default_quantity_per_dose: e.target.value })} placeholder="1" />
-                          </div>
+                    </>
+                  )}
+
+                  {/* ================= STEP: EXTRAS (prices, dosage, ordering rules) ================= */}
+                  {currentStep.id === 'extras' && (
+                    <>
+                  {vendor?.category === 'pharmacy' && formData.medicine_classification !== 'otc' && (
+                    <div className="space-y-3 rounded-xl border p-3">
+                      <p className="flex items-center gap-2 text-sm font-medium">
+                        <Pill className="w-4 h-4 text-primary" /> Dosage
+                      </p>
+                      <div className="space-y-1">
+                        <Label className="text-sm">Pharmacist Dosage Instructions</Label>
+                        <Textarea
+                          value={formData.pharmacist_dosage_instructions}
+                          onChange={e => setFormData({ ...formData, pharmacist_dosage_instructions: e.target.value })}
+                          placeholder="e.g. Take 1 tablet twice daily after meals"
+                          rows={2}
+                        />
+                        <p className="text-[12px] text-muted-foreground">
+                          Sent to the customer's drug reminder schedule after pharmacist approval.
+                        </p>
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs">Frequency</Label>
+                        <Select value={formData.default_dosage_frequency} onValueChange={v => setFormData({ ...formData, default_dosage_frequency: v })}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="once_daily">Once Daily</SelectItem>
+                            <SelectItem value="twice_daily">Twice Daily</SelectItem>
+                            <SelectItem value="three_times_daily">3x Daily</SelectItem>
+                            <SelectItem value="four_times_daily">4x Daily</SelectItem>
+                            <SelectItem value="every_6_hours">Every 6hrs</SelectItem>
+                            <SelectItem value="every_8_hours">Every 8hrs</SelectItem>
+                            <SelectItem value="as_needed">As Needed</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-xs">Duration (days)</Label>
+                          <Input type="number" inputMode="numeric" value={formData.default_dosage_duration_days} onChange={e => setFormData({ ...formData, default_dosage_duration_days: e.target.value })} placeholder="7" />
                         </div>
-                      )}
+                        <div className="space-y-1">
+                          <Label className="text-xs">Qty per dose</Label>
+                          <Input type="number" inputMode="numeric" value={formData.default_quantity_per_dose} onChange={e => setFormData({ ...formData, default_quantity_per_dose: e.target.value })} placeholder="1" />
+                        </div>
+                      </div>
                     </div>
                   )}
 
-                  {/* Selling unit — how this product is sold (used by POS, cart, receipts) */}
-                  <div className="space-y-2 rounded-lg border p-3">
-                    <Label>Selling unit</Label>
-                    <Select
-                      value={formData.portion_unit}
-                      onValueChange={(unit) =>
-                        setFormData({
-                          ...formData,
-                          portion_unit: unit,
-                          allows_fractional_qty: isDivisibleUnit(unit),
-                        })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select unit" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {SELLING_UNIT_OPTIONS.map(o => (
-                          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[11px] text-muted-foreground">
-                      Shown to customers and cashiers as “₦{Number(formData.price) || 0} / {formData.portion_unit}”.
-                    </p>
-                    <div className="flex items-center justify-between pt-1">
-                      <div>
-                        <p className="text-sm font-medium">Allow half / decimal quantities</p>
-                        <p className="text-[11px] text-muted-foreground">
-                          e.g. 0.5, 1.5, 2.25 {formData.portion_unit}
-                        </p>
-                      </div>
-                      <Switch
-                        checked={formData.allows_fractional_qty}
-                        onCheckedChange={(v) => setFormData({ ...formData, allows_fractional_qty: v })}
+                  <div className="space-y-3 rounded-xl border p-3">
+                    <p className="text-sm font-medium">Other prices <span className="font-normal text-muted-foreground">(optional)</span></p>
+                    <div className="space-y-1">
+                      <Label htmlFor="discount_price">Discount price (₦)</Label>
+                      <Input
+                        id="discount_price"
+                        type="number"
+                        inputMode="decimal"
+                        value={formData.discount_price}
+                        onChange={(e) => setFormData({ ...formData, discount_price: e.target.value })}
+                        placeholder="Leave blank for no discount"
+                        min="0"
                       />
+                      {formData.discount_price && formData.price && parseFloat(formData.discount_price) < parseFloat(formData.price) && (
+                        <p className="text-xs text-calorie-low font-medium">
+                          {Math.round(((parseFloat(formData.price) - parseFloat(formData.discount_price)) / parseFloat(formData.price)) * 100)}% off
+                        </p>
+                      )}
+                      {formData.discount_price && formData.price && parseFloat(formData.discount_price) >= parseFloat(formData.price) && (
+                        <p className="text-xs text-warning">Must be lower than the price, otherwise it is ignored.</p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="in_store_price">🏪 In-store (POS) price (₦)</Label>
+                      <Input
+                        id="in_store_price"
+                        type="number"
+                        inputMode="decimal"
+                        value={formData.in_store_price}
+                        onChange={(e) => setFormData({ ...formData, in_store_price: e.target.value })}
+                        placeholder="Leave blank to use online price"
+                        min="0"
+                      />
+                      <p className="text-[12px] text-muted-foreground leading-relaxed">
+                        Only if your counter price differs from your online price. Used by the POS when the outlet's pricing mode is <strong>Per-item</strong>.
+                      </p>
                     </div>
                   </div>
 
-                  {/* Serving Unit - Only show for restaurants */}
-                  {vendor?.category === 'restaurant' && (
-                    <div className="space-y-2">
-                      <Label htmlFor="serving_unit">Serving Unit</Label>
-                      <select
-                        id="serving_unit"
-                        value={formData.serving_unit}
-                        onChange={(e) => setFormData({ ...formData, serving_unit: e.target.value as ServingUnit })}
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                      >
-                        {servingUnitOptions.map(option => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {/* Portion / size options (litres, plates...) */}
-                  {vendor?.category === 'restaurant' && (
-                    <ProductPortionsEditor
-                      portionUnit={formData.portion_unit}
-                      onPortionUnitChange={(unit) => setFormData({ ...formData, portion_unit: unit })}
-                      basePortionSize={formData.base_portion_size}
-                      onBasePortionSizeChange={(size) => setFormData({ ...formData, base_portion_size: size })}
-                      portions={portions}
-                      onChange={handlePortionsChange}
-                      basePrice={formData.price}
-                      baseCalories={formData.calories || (calculatedCalories > 0 ? String(calculatedCalories) : '')}
-                    />
-                  )}
-
-                  {/* Availability: instant vs pre-order */}
-                  {vendor?.category === 'restaurant' && (
-                    <div className="space-y-2 rounded-xl border p-3">
-                      <Label className="text-xs font-semibold uppercase tracking-wide">
-                        How is this item fulfilled?
-                      </Label>
-                      <Select
-                        value={formData.fulfillment_type}
-                        onValueChange={(v) => {
-                          setFormData({ ...formData, fulfillment_type: v as 'instant' | 'preorder' });
-                          setOrderingRules((r) => ({ ...r, order_mode: v as 'instant' | 'preorder' }));
-                        }}
-                      >
-                        <SelectTrigger className="h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="instant">Instant — ready same day (in hours)</SelectItem>
-                          <SelectItem value="preorder">Pre-order — prepared after order (in days)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      {formData.fulfillment_type === 'preorder' && (
-                        <div className="space-y-1">
-                          <Label className="text-xs">Lead time (days)</Label>
-                          <Input
-                            className="h-9"
-                            type="number"
-                            min="1"
-                            max="30"
-                            value={formData.preorder_lead_days}
-                            onChange={(e) => setFormData({ ...formData, preorder_lead_days: e.target.value })}
-                            placeholder="2"
-                          />
-                          <p className="text-[11px] text-muted-foreground">
-                            Customers will be told this item is ready in about this many days.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-
-                  )}
-
-                  {/* Shared ordering rules: every channel (WhatsApp, app, POS) enforces these */}
+                  {/* Shared ordering rules: every channel (WhatsApp, app, POS) enforces these.
+                      This is the single place to choose instant vs pre-order. */}
                   <ProductOrderingRulesEditor
                     value={orderingRules}
-                    onChange={setOrderingRules}
+                    onChange={(next) => {
+                      setOrderingRules(next);
+                      setFormData(prev => ({ ...prev, fulfillment_type: next.order_mode === 'preorder' ? 'preorder' : 'instant' }));
+                    }}
                     isPharmacy={vendor?.category === 'pharmacy'}
                   />
 
-                  {editingProduct && vendor && (
+                  {editingProduct && vendor ? (
                     <RecommendedAddonsManager productId={editingProduct.id} vendorId={vendor.id} />
-                  )}
+                  ) : vendor?.category === 'restaurant' ? (
+                    <p className="text-[12px] text-muted-foreground">Recommended add-ons can be linked after you save this meal (tap Edit).</p>
+                  ) : null}
 
-
-
-                  {/* Cuisine Category */}
-                  {vendor?.category === 'restaurant' && cuisineCategories.length > 0 && (
-                    <div className="space-y-2">
-                      <Label className="flex items-center gap-1.5">
-                        <ChefHat className="w-4 h-4" /> Cuisine Category <span className="text-destructive">*</span>
-                      </Label>
-                      <Select
-                        value={formData.cuisine_category_id || ''}
-                        onValueChange={(val) => setFormData({ ...formData, cuisine_category_id: val })}
-                      >
-                        <SelectTrigger className={!formData.cuisine_category_id ? 'border-destructive/60' : ''}>
-                          <SelectValue placeholder="Select cuisine category (required)" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {cuisineCategories.filter(c => !c.parent_id).map(parent => {
-                            const subs = cuisineCategories.filter(c => c.parent_id === parent.id);
-                            if (subs.length === 0) {
-                              return <SelectItem key={parent.id} value={parent.id}>{parent.icon} {parent.name}</SelectItem>;
-                            }
-                            return (
-                              <SelectGroup key={parent.id}>
-                                <SelectLabel className="text-xs font-semibold">{parent.icon} {parent.name}</SelectLabel>
-                                {subs.map(sub => (
-                                  <SelectItem key={sub.id} value={sub.id}>{sub.icon} {sub.name}</SelectItem>
-                                ))}
-                              </SelectGroup>
-                            );
-                          })}
-                        </SelectContent>
-                      </Select>
-                      <p className="text-xs text-muted-foreground">
-                        Required — helps customers find this dish when browsing by food type.
-                      </p>
-                    </div>
-                  )}
-
-
-                  {/* Food Classes - Only show for restaurants */}
-                  {vendor?.category === 'restaurant' && (
-                    <div className="border-t pt-4">
-                      <p className="text-sm font-medium mb-3">Food Classes</p>
-                      <div className="flex flex-wrap gap-3">
-                        {([
-                          { id: 'carbs' as CalorieClass, label: 'Carbohydrate', icon: Wheat },
-                          { id: 'protein' as CalorieClass, label: 'Protein', icon: Drumstick },
-                          { id: 'fats' as CalorieClass, label: 'Fat', icon: Droplets },
-                          { id: 'fiber' as CalorieClass, label: 'Fiber', icon: Leaf },
-                        ]).map(({ id, label, icon: Icon }) => (
-                          <label
-                            key={id}
-                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
-                              formData.calorie_classes.includes(id)
-                                ? 'bg-primary/10 border-primary text-primary'
-                                : 'bg-muted/50 border-border hover:border-primary/50'
-                            }`}
-                          >
-                            <Checkbox
-                              checked={formData.calorie_classes.includes(id)}
-                              onCheckedChange={() => toggleCalorieClass(id)}
-                            />
-                            <Icon className="w-4 h-4" />
-                            <span className="text-sm">{label}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Nutrient Tags - Only show for restaurants and markets */}
-                  {(vendor?.category === 'restaurant' || vendor?.category === 'market') && (
-                    <div className="border-t pt-4">
-                      <p className="text-sm font-medium mb-3">Nutrient Tags</p>
-                      <div className="flex flex-wrap gap-3">
-                        {([
-                          { id: 'water-rich' as NutrientTag, label: 'Water-rich', icon: Droplet, color: 'text-nutrient-water' },
-                          { id: 'vitamin-rich' as NutrientTag, label: 'Vitamin-rich', icon: Apple, color: 'text-nutrient-vitamin' },
-                          { id: 'mineral-rich' as NutrientTag, label: 'Mineral-rich', icon: Gem, color: 'text-nutrient-mineral' },
-                        ]).map(({ id, label, icon: Icon, color }) => (
-                          <label
-                            key={id}
-                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
-                              formData.nutrient_tags.includes(id)
-                                ? 'bg-primary/10 border-primary text-primary'
-                                : 'bg-muted/50 border-border hover:border-primary/50'
-                            }`}
-                          >
-                            <Checkbox
-                              checked={formData.nutrient_tags.includes(id)}
-                              onCheckedChange={() => toggleNutrientTag(id)}
-                            />
-                            <Icon className={`w-4 h-4 ${formData.nutrient_tags.includes(id) ? '' : color}`} />
-                            <span className="text-sm">{label}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="border-t pt-4">
-                    <div className="flex items-center justify-between mb-3">
-                      <p className="text-sm font-medium">Nutrition Information</p>
-                      {vendor?.category === 'restaurant' && formData.name && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={estimatingCalories}
-                          onClick={async () => {
-                            setEstimatingCalories(true);
-                            try {
-                              const { data, error } = await supabase.functions.invoke('estimate-nutrition', {
-                                body: {
-                                  name: formData.name,
-                                  description: formData.description,
-                                  serving_unit: formData.serving_unit,
-                                  category: vendor?.category,
-                                },
-                              });
-                              if (error) throw error;
-                              if (data?.nutrition) {
-                                const n = data.nutrition;
-                                setFormData(prev => ({
-                                  ...prev,
-                                  calories: n.calories.toString(),
-                                  protein_grams: n.protein_grams.toString(),
-                                  carbs_grams: n.carbs_grams.toString(),
-                                  fats_grams: n.fats_grams.toString(),
-                                  fiber_grams: n.fiber_grams.toString(),
-                                  serving_size_grams: n.serving_size_grams.toString(),
-                                }));
-                                toast({
-                                  title: 'AI Nutrition Estimate',
-                                  description: `${n.confidence} confidence: ${n.notes || 'Values estimated from food databases'}`,
-                                });
-                              }
-                            } catch (err: any) {
-                              toast({ title: 'Estimation failed', description: err.message, variant: 'destructive' });
-                            } finally {
-                              setEstimatingCalories(false);
-                            }
-                          }}
-                        >
-                          {estimatingCalories ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Sparkles className="w-3 h-3 mr-1" />}
-                          AI Estimate
-                        </Button>
-                      )}
-                    </div>
-
-                    {/* Serving Size */}
-                    {vendor?.category === 'restaurant' && (
-                      <div className="mb-3">
-                        <Label htmlFor="serving_size_grams">Serving Size (grams)</Label>
-                        <Input
-                          id="serving_size_grams"
-                          type="number"
-                          inputMode="numeric"
-                          value={formData.serving_size_grams}
-                          onChange={(e) => setFormData({ ...formData, serving_size_grams: e.target.value })}
-                          placeholder="e.g. 350g per plate"
-                          min="1"
-                        />
-                        <p className="text-xs text-muted-foreground mt-1">Weight of one portion — helps track calories accurately</p>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="space-y-2">
-                        <Label htmlFor="carbs">Carbs (g)</Label>
-                        <div className="relative">
-                          <Input
-                            id="carbs"
-                            type="number"
-                            step="0.1"
-                            value={formData.carbs_grams}
-                            onChange={(e) => setFormData({ ...formData, carbs_grams: e.target.value })}
-                          />
-                          {formData.carbs_grams && (
-                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                              = {Math.round(parseFloat(formData.carbs_grams) * 4)} kcal
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="protein">Protein (g)</Label>
-                        <div className="relative">
-                          <Input
-                            id="protein"
-                            type="number"
-                            step="0.1"
-                            value={formData.protein_grams}
-                            onChange={(e) => setFormData({ ...formData, protein_grams: e.target.value })}
-                          />
-                          {formData.protein_grams && (
-                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                              = {Math.round(parseFloat(formData.protein_grams) * 4)} kcal
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="fats">Fats (g)</Label>
-                        <div className="relative">
-                          <Input
-                            id="fats"
-                            type="number"
-                            step="0.1"
-                            value={formData.fats_grams}
-                            onChange={(e) => setFormData({ ...formData, fats_grams: e.target.value })}
-                          />
-                          {formData.fats_grams && (
-                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                              = {Math.round(parseFloat(formData.fats_grams) * 9)} kcal
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="fiber">Fiber (g)</Label>
-                        <div className="relative">
-                          <Input
-                            id="fiber"
-                            type="number"
-                            step="0.1"
-                            value={formData.fiber_grams}
-                            onChange={(e) => setFormData({ ...formData, fiber_grams: e.target.value })}
-                          />
-                          {formData.fiber_grams && (
-                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                              = {Math.round(parseFloat(formData.fiber_grams) * 2)} kcal
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="space-y-2 col-span-2">
-                        <Label htmlFor="calories">
-                          Total Calories
-                          {calculatedCalories > 0 && !formData.calories && (
-                            <span className="ml-2 text-xs text-primary font-normal">(auto)</span>
-                          )}
-                        </Label>
-                        <Input
-                          id="calories"
-                          type="number"
-                          value={formData.calories}
-                          onChange={(e) => setFormData({ ...formData, calories: e.target.value })}
-                          placeholder={calculatedCalories > 0 ? `${calculatedCalories} (calculated)` : 'kcal'}
-                        />
-                      </div>
-                    </div>
-                    {calculatedCalories > 0 && (
-                      <div className="mt-3 p-3 bg-primary/5 rounded-lg border border-primary/20">
-                        <div className="flex items-center justify-between text-sm">
-                          <span className="text-muted-foreground">Calculated from macros:</span>
-                          <span className="font-semibold text-primary flex items-center gap-1">
-                            <Flame className="w-4 h-4" />
-                            {calculatedCalories} kcal
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-3 mt-2 text-xs text-muted-foreground">
-                          {formData.carbs_grams && <span>C: {formData.carbs_grams}g × 4</span>}
-                          {formData.protein_grams && <span>P: {formData.protein_grams}g × 4</span>}
-                          {formData.fats_grams && <span>F: {formData.fats_grams}g × 9</span>}
-                          {formData.fiber_grams && <span>Fiber: {formData.fiber_grams}g × 2</span>}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between border-t pt-4">
+                  <div className="flex items-center justify-between rounded-xl border p-3">
                     <Label htmlFor="available">Available for order</Label>
                     <Switch
                       id="available"
                       checked={formData.is_available}
-                      onCheckedChange={(checked) =>
-                        setFormData({ ...formData, is_available: checked })
-                      }
+                      onCheckedChange={(checked) => setFormData({ ...formData, is_available: checked })}
                     />
                   </div>
+                    </>
+                  )}
+                  </div>
 
-                  <Button type="submit" className="w-full" disabled={uploadingImage}>
-                    {uploadingImage ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        Uploading...
-                      </>
+                  {/* Sticky footer — always reachable with a thumb */}
+                  <div className="flex gap-2 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                    {stepIndex > 0 ? (
+                      <Button type="button" variant="outline" className="h-12 gap-1" onClick={() => goToStep(stepIndex - 1)}>
+                        <ChevronLeft className="w-4 h-4" /> Back
+                      </Button>
                     ) : (
-                      editingProduct ? `Update ${labels.itemSingular.charAt(0).toUpperCase() + labels.itemSingular.slice(1)}` : labels.addButton
+                      <Button type="button" variant="ghost" className="h-12" onClick={closeDialog}>Cancel</Button>
                     )}
-                  </Button>
+                    {!isLastStep && (
+                      <Button
+                        type="button"
+                        variant={editingProduct ? 'outline' : 'default'}
+                        className="h-12 flex-1 gap-1"
+                        onClick={() => goToStep(stepIndex + 1)}
+                      >
+                        {editingProduct ? 'Next' : `Next: ${steps[stepIndex + 1].title}`} <ChevronRight className="w-4 h-4" />
+                      </Button>
+                    )}
+                    {(isLastStep || editingProduct) && (
+                      <Button type="submit" className="h-12 flex-1 gap-1" disabled={uploadingImage || saving || processingImage}>
+                        {uploadingImage || saving ? (
+                          <><Loader2 className="w-4 h-4 animate-spin" /> Saving...</>
+                        ) : (
+                          <><Check className="w-4 h-4" /> {editingProduct ? 'Save' : labels.addButton}</>
+                        )}
+                      </Button>
+                    )}
+                  </div>
                 </form>
               </DialogContent>
             </Dialog>
           )}
 
+          <Tabs defaultValue="items" className="space-y-4">
+            <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto p-1 sm:w-auto">
+              <TabsTrigger value="items" className="min-h-10 px-4">{labels.itemPlural.charAt(0).toUpperCase() + labels.itemPlural.slice(1)} ({regularProducts.length})</TabsTrigger>
+              {vendor && vendor.category !== 'pharmacy' && (
+                <TabsTrigger value="addons" className="min-h-10 px-4">Add-ons</TabsTrigger>
+              )}
+              {vendor && <TabsTrigger value="combos" className="min-h-10 px-4">Combos</TabsTrigger>}
+              {vendor && vendor.category === 'restaurant' && (
+                <TabsTrigger value="packs" className="min-h-10 px-4">Packs</TabsTrigger>
+              )}
+            </TabsList>
+
+            <TabsContent value="items" className="mt-0 space-y-4">
           {/* Search */}
-          <div className="relative max-w-md">
+          <div className="relative sm:max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
             <Input
               placeholder={labels.searchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10"
+              className="h-11 pl-10 text-base sm:text-sm"
             />
           </div>
 
-          {/* Add-On Meals Management Section - hidden for pharmacy */}
-          {vendor && vendor.category !== 'pharmacy' && (
-            <div className="bg-card rounded-xl border border-border p-4">
-              <AddonMealsList vendor={vendor} addonProducts={addonProducts} onRefresh={fetchData} getEffectiveAvailability={getEffectiveAvailability} onToggleAvailability={toggleAvailability} />
+
+          {needsCaloriesCount > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">
+              <AlertTriangle className="mt-0.5 w-4 h-4 shrink-0 text-warning" />
+              <p>
+                <strong>{needsCaloriesCount} {needsCaloriesCount === 1 ? 'meal has' : 'meals have'} no calories.</strong>{' '}
+                Customers can't track them. Tap edit on each one and use "Fill with AI" — meals can't be saved without calories.
+              </p>
             </div>
           )}
-
-          {/* Combo Management Section */}
-          {vendor && (
-            <div className="bg-card rounded-xl border border-border p-4">
-              <ComboManagement vendor={vendor} products={regularProducts} onRefresh={fetchData} refreshKey={comboRefreshKey} />
-            </div>
-          )}
-
-          {/* Takeaway Pack Management Section - Only for restaurants */}
-          {vendor && vendor.category === 'restaurant' && user && (
-            <div className="bg-card rounded-xl border border-border p-4">
-              <TakeawayPackManagement vendorId={vendor.id} userId={user.id} />
-            </div>
-          )}
-
           {/* Products List */}
           {filteredProducts.length === 0 ? (
             <div className="text-center py-16 bg-card rounded-2xl border border-border">
@@ -1928,11 +2054,11 @@ export default function VendorMenu() {
                 {searchQuery ? `No ${labels.itemPlural} found` : labels.emptyState}
               </p>
               {!searchQuery && (
-                <Button onClick={() => {
+                <Button className="h-11" onClick={() => {
                   if (vendor?.category === 'pharmacy') {
                     setDrugSearchOpen(true);
                   } else {
-                    setDialogOpen(true);
+                    openAddDialog();
                   }
                 }}>{labels.addFirstButton}</Button>
               )}
@@ -1967,6 +2093,9 @@ export default function VendorMenu() {
                         )}
                         {!getEffectiveAvailability(product) && (
                           <Badge variant="destructive" className="text-xs">Unavailable</Badge>
+                        )}
+                        {vendor?.category === 'restaurant' && !(Number(product.calories) > 0) && (
+                          <Badge variant="outline" className="text-xs border-warning text-warning">Needs calories</Badge>
                         )}
                         {/* Food class badges */}
                         {product.calorie_classes && (product.calorie_classes as string[]).length > 0 && (
@@ -2066,7 +2195,7 @@ export default function VendorMenu() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8"
+                        className="h-10 w-10 sm:h-8 sm:w-8"
                         title={(product as any).is_hidden ? 'Hidden from customers — click to show' : 'Visible to customers — click to hide'}
                         onClick={() => toggleHidden(product)}
                       >
@@ -2088,7 +2217,7 @@ export default function VendorMenu() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="sm:hidden h-8 w-8"
+                        className="sm:hidden h-10 w-10"
                         onClick={() => setAddonDialogProductId(product.id)}
                       >
                         <Settings2 className="w-4 h-4" />
@@ -2096,7 +2225,7 @@ export default function VendorMenu() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8"
+                        className="h-10 w-10 sm:h-8 sm:w-8"
                         onClick={() => handleEdit(product)}
                       >
                         <Edit2 className="w-4 h-4" />
@@ -2104,7 +2233,7 @@ export default function VendorMenu() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="text-destructive hover:text-destructive h-8 w-8"
+                        className="text-destructive hover:text-destructive h-10 w-10 sm:h-8 sm:w-8"
                         onClick={() => handleDelete(product.id)}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -2115,6 +2244,37 @@ export default function VendorMenu() {
               ))}
             </div>
           )}
+
+            </TabsContent>
+
+            <TabsContent value="addons" className="mt-0">
+          {/* Add-On Meals Management Section - hidden for pharmacy */}
+          {vendor && vendor.category !== 'pharmacy' && (
+            <div className="bg-card rounded-xl border border-border p-4">
+              <AddonMealsList vendor={vendor} addonProducts={addonProducts} onRefresh={fetchData} getEffectiveAvailability={getEffectiveAvailability} onToggleAvailability={toggleAvailability} />
+            </div>
+          )}
+
+            </TabsContent>
+            <TabsContent value="combos" className="mt-0">
+          {/* Combo Management Section */}
+          {vendor && (
+            <div className="bg-card rounded-xl border border-border p-4">
+              <ComboManagement vendor={vendor} products={regularProducts} onRefresh={fetchData} refreshKey={comboRefreshKey} />
+            </div>
+          )}
+
+            </TabsContent>
+            <TabsContent value="packs" className="mt-0">
+          {/* Takeaway Pack Management Section - Only for restaurants */}
+          {vendor && vendor.category === 'restaurant' && user && (
+            <div className="bg-card rounded-xl border border-border p-4">
+              <TakeawayPackManagement vendorId={vendor.id} userId={user.id} />
+            </div>
+          )}
+
+            </TabsContent>
+          </Tabs>
 
           {/* Add-on Management Dialog - only mount when open to avoid Radix compose-refs conflicts */}
           {addonDialogProductId && vendor && (
@@ -2154,7 +2314,7 @@ export default function VendorMenu() {
               }
               setDialogOpen(true);
             }}
-            onManualAdd={() => setDialogOpen(true)}
+            onManualAdd={() => openAddDialog()}
           />
       </div>
     </VendorLayout>

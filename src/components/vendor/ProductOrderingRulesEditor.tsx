@@ -81,6 +81,18 @@ export const orderingRulesFromProduct = (p: any): OrderingRulesDraft => ({
   whatsapp_orderable: p?.whatsapp_orderable ?? true,
 });
 
+/** "1500" -> "1 day 1 hr" — readable lead time for vendors. */
+export const describeMinutes = (mins: number): string => {
+  const d = Math.floor(mins / 1440);
+  const h = Math.floor((mins % 1440) / 60);
+  const m = Math.round(mins % 60);
+  const parts: string[] = [];
+  if (d) parts.push(`${d} day${d > 1 ? 's' : ''}`);
+  if (h) parts.push(`${h} hr${h > 1 ? 's' : ''}`);
+  if (m || parts.length === 0) parts.push(`${m} min`);
+  return parts.join(' ');
+};
+
 const int = (v: string) => (v.trim() === '' ? null : Number.parseInt(v, 10) || null);
 
 /** Map the draft onto the additive product columns the engine reads. */
@@ -118,6 +130,14 @@ export function ProductOrderingRulesEditor({ value, onChange, isPharmacy }: Prop
   const set = (patch: Partial<OrderingRulesDraft>) => onChange({ ...value, ...patch });
   const showPreorder = value.order_mode !== 'instant';
 
+  const LEAD_PRESETS = [
+    { label: '2 hrs', minutes: 120 },
+    { label: '6 hrs', minutes: 360 },
+    { label: '1 day', minutes: 1440 },
+    { label: '2 days', minutes: 2880 },
+    { label: '3 days', minutes: 4320 },
+  ];
+
   const toggleDay = (day: number) => {
     const next = value.preorder_weekdays.includes(day)
       ? value.preorder_weekdays.filter((d) => d !== day)
@@ -144,26 +164,44 @@ export function ProductOrderingRulesEditor({ value, onChange, isPharmacy }: Prop
           </Select>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div className="space-y-1">
-            <Label className="text-xs">Prep time (minutes)</Label>
-            <Input
-              className="h-9" type="number" min="0" placeholder="30"
-              value={value.prep_time_minutes}
-              onChange={(e) => set({ prep_time_minutes: e.target.value })}
-            />
-          </div>
-          {showPreorder && (
-            <div className="space-y-1">
-              <Label className="text-xs">Pre-order lead time (minutes)</Label>
-              <Input
-                className="h-9" type="number" min="0" placeholder="1440 = 24 hours"
-                value={value.preorder_lead_minutes}
-                onChange={(e) => set({ preorder_lead_minutes: e.target.value })}
-              />
-            </div>
-          )}
+        <div className="space-y-1">
+          <Label className="text-xs">Prep time (minutes)</Label>
+          <Input
+            className="h-9" type="number" inputMode="numeric" min="0" placeholder="30"
+            value={value.prep_time_minutes}
+            onChange={(e) => set({ prep_time_minutes: e.target.value })}
+          />
         </div>
+
+        {showPreorder && (
+          <div className="space-y-1.5">
+            <Label className="text-xs">How much notice do you need? (pre-order lead time)</Label>
+            <div className="flex flex-wrap gap-1.5">
+              {LEAD_PRESETS.map((p) => (
+                <button
+                  key={p.minutes}
+                  type="button"
+                  onClick={() => set({ preorder_lead_minutes: String(p.minutes) })}
+                  className={`min-h-9 rounded-full border px-3 py-1.5 text-xs ${
+                    value.preorder_lead_minutes === String(p.minutes)
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'text-muted-foreground'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <Input
+              className="h-9" type="number" inputMode="numeric" min="0" placeholder="Or type minutes, e.g. 1440"
+              value={value.preorder_lead_minutes}
+              onChange={(e) => set({ preorder_lead_minutes: e.target.value })}
+            />
+            {Number(value.preorder_lead_minutes) > 0 && (
+              <p className="text-[11px] text-muted-foreground">= {describeMinutes(Number(value.preorder_lead_minutes))}</p>
+            )}
+          </div>
+        )}
 
         {showPreorder && (
           <>
@@ -179,7 +217,7 @@ export function ProductOrderingRulesEditor({ value, onChange, isPharmacy }: Prop
               <div className="space-y-1">
                 <Label className="text-xs">Minimum pre-order quantity</Label>
                 <Input
-                  className="h-9" type="number" min="1" placeholder="1"
+                  className="h-9" type="number" inputMode="numeric" min="1" placeholder="1"
                   value={value.preorder_min_qty}
                   onChange={(e) => set({ preorder_min_qty: e.target.value })}
                 />
@@ -218,17 +256,17 @@ export function ProductOrderingRulesEditor({ value, onChange, isPharmacy }: Prop
         <div className="grid grid-cols-3 gap-2">
           <div className="space-y-1">
             <Label className="text-xs">Minimum</Label>
-            <Input className="h-9" type="number" min="1" value={value.min_order_qty}
+            <Input className="h-9" type="number" inputMode="numeric" min="1" value={value.min_order_qty}
               onChange={(e) => set({ min_order_qty: e.target.value })} />
           </div>
           <div className="space-y-1">
             <Label className="text-xs">Maximum</Label>
-            <Input className="h-9" type="number" min="1" placeholder="no limit" value={value.max_order_qty}
+            <Input className="h-9" type="number" inputMode="numeric" min="1" placeholder="no limit" value={value.max_order_qty}
               onChange={(e) => set({ max_order_qty: e.target.value })} />
           </div>
           <div className="space-y-1">
             <Label className="text-xs">Step</Label>
-            <Input className="h-9" type="number" min="1" value={value.qty_step}
+            <Input className="h-9" type="number" inputMode="numeric" min="1" value={value.qty_step}
               onChange={(e) => set({ qty_step: e.target.value })} />
           </div>
         </div>
@@ -262,12 +300,12 @@ export function ProductOrderingRulesEditor({ value, onChange, isPharmacy }: Prop
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
               <Label className="text-xs">Units per pack</Label>
-              <Input className="h-9" type="number" min="1" placeholder="10" value={value.units_per_pack}
+              <Input className="h-9" type="number" inputMode="numeric" min="1" placeholder="10" value={value.units_per_pack}
                 onChange={(e) => set({ units_per_pack: e.target.value })} />
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Minimum buyer age (optional)</Label>
-              <Input className="h-9" type="number" min="0" placeholder="18" value={value.min_purchase_age}
+              <Input className="h-9" type="number" inputMode="numeric" min="0" placeholder="18" value={value.min_purchase_age}
                 onChange={(e) => set({ min_purchase_age: e.target.value })} />
             </div>
           </div>
