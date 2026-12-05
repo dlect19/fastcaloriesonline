@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { newPayoutReference, payoutReason } from "../_shared/transferNarration.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -100,6 +101,8 @@ const handler = async (req: Request): Promise<Response> => {
     const { payout_request_id, amount, wallet_id, withdrawal_source = "menu_earnings" }: PayoutRequest = await req.json();
 
     let payoutRequest;
+    // Shown in the receiver's bank alert: who paid and why (see _shared/transferNarration.ts).
+    let sentByAdmin = false;
 
     if (payout_request_id) {
       // Process existing payout request
@@ -132,7 +135,7 @@ const handler = async (req: Request): Promise<Response> => {
       }
 
       // Always generate a fresh reference to avoid duplicate_transfer_reference errors on retries
-      data.paystack_reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+      data.paystack_reference = newPayoutReference(data.user_type);
       
       await supabase
         .from("payout_requests")
@@ -217,7 +220,8 @@ const handler = async (req: Request): Promise<Response> => {
         );
       }
 
-      const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+      const reference = newPayoutReference("vendor");
+      sentByAdmin = true; // admin-created manual vendor payout
       const { data: newRequest, error: insertError } = await supabase
         .from("payout_requests")
         .insert({
@@ -308,7 +312,7 @@ const handler = async (req: Request): Promise<Response> => {
       const userType = vendorCheck ? "vendor" : "rider";
 
       // Create payout request
-      const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+      const reference = newPayoutReference(userType);
 
       const { data: newRequest, error: insertError } = await supabase
         .from("payout_requests")
@@ -418,7 +422,11 @@ const handler = async (req: Request): Promise<Response> => {
         source: "balance",
         amount: payoutRequest.amount * 100, // Paystack expects kobo
         recipient: finalRecipientCode,
-        reason: `Fast Calories Payout - ${payoutRequest.user_type}`,
+        reason: payoutReason({
+          userType: payoutRequest.user_type,
+          payoutOption: payoutRequest.payout_option,
+          sentByAdmin,
+        }),
         reference: payoutRequest.paystack_reference,
       }),
     });

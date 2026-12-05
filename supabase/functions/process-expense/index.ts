@@ -4,6 +4,7 @@ import {
   classifyInitiation, classifyVerify, isExpenseReference, matchTransferToRequisition,
   newExpenseReference, safeTransferSnapshot, extractTransferFeeKobo,
 } from "../_shared/expenseTransfer.ts";
+import { expenseReason } from "../_shared/transferNarration.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -184,7 +185,7 @@ const handler = async (req: Request): Promise<Response> => {
         headers: { Authorization: `Bearer ${paystackKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           source: "balance", amount: Math.round(Number(requisition.amount) * 100),
-          recipient: recipientData.data.recipient_code, reason: `Expense: ${requisition.title}`, reference,
+          recipient: recipientData.data.recipient_code, reason: expenseReason(requisition.title), reference,
         }),
       });
       httpOk = transferRes.ok;

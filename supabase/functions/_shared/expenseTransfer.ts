@@ -2,15 +2,24 @@
 // The database function record_expense_transfer_outcome is the single writer;
 // these helpers only classify Paystack responses and check destination match.
 
+import { newExpenseTransferReference } from "./transferNarration.ts";
+
 export type TransferOutcome = "success" | "failed" | "reversed" | "pending" | "unknown";
 
+/** New expense transfers: "fastcalories-expense-<ms>-<rand>" (branded, lowercase as Paystack requires). */
 export function newExpenseReference(now = Date.now(), rand = Math.random()): string {
-  return `EXP-${now}-${rand.toString(36).substring(2, 8)}`;
+  return newExpenseTransferReference(now, rand);
 }
+
+/**
+ * Server-issued expense references: the current "fastcalories-expense-<ms>-<rand>"
+ * and the older "EXP-<ms>-<rand>" (still valid for transfers made before the change).
+ */
+export const EXPENSE_REFERENCE_RE = /^(?:EXP|fastcalories-expense)-\d{10,}-[a-z0-9]+$/i;
 
 /** Only our own server-issued expense references route to the expense handler. */
 export function isExpenseReference(reference?: string | null): boolean {
-  return /^EXP-\d{10,}-[a-z0-9]+$/i.test(String(reference ?? ""));
+  return EXPENSE_REFERENCE_RE.test(String(reference ?? ""));
 }
 
 /** Map a provider transfer status string to our outcome. */
