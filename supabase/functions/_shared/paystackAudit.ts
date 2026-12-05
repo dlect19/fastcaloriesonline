@@ -4,6 +4,7 @@
 // keys, card numbers, authorization codes, bank account secrets, raw webhook
 // signatures or raw payloads. Only the safe fields below are persisted.
 
+import { isExpenseReference } from "./expenseTransfer.ts";
 export type PaystackPurpose = "order_payment" | "wallet_funding" | "payout_transfer" | "expense_transfer" | "unknown";
 export type PaystackProcessingState =
   | "received" | "verified" | "processed" | "rejected" | "failed" | "duplicate";
@@ -35,8 +36,9 @@ export function classifyPaystackPurpose(input: {
 }): PaystackPurpose {
   const event = String(input.eventType ?? "");
   if (event.startsWith("transfer.")) {
-    // Server-issued company expense references (EXP-<ms>-<rand>) are not payouts.
-    return /^EXP-\d{10,}-[a-z0-9]+$/i.test(String(input.reference ?? "")) ? "expense_transfer" : "payout_transfer";
+    // Server-issued company expense references (fastcalories-expense-<ms>-<rand>,
+    // or the older EXP-<ms>-<rand>) are not payouts.
+    return isExpenseReference(input.reference) ? "expense_transfer" : "payout_transfer";
   }
 
   const type = String((input.metadata as any)?.type ?? "").toLowerCase();
