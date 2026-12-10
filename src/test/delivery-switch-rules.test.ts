@@ -56,5 +56,9 @@ describe('delivery ↔ carryout switch rules', () => {
     expect(src).toMatch(/switchRefundReference\(orderId, seq\)/);
     expect(src).toMatch(/switchChargeReference\(orderId, seq\)/);
     expect(src).not.toMatch(/`SDT-(REFUND|CHARGE)-\$\{orderId\}`/);
+    // Previews never send newDeliveryType, so an old deployed function can't switch on preview.
+    const ui = readFileSync('src/components/order/DeliveryTypeSwitcher.tsx', 'utf8');
+    expect(ui).toMatch(/previewDeliveryType: newType/);
+    expect(ui).not.toMatch(/newDeliveryType: newType, preview/);
   });
 });

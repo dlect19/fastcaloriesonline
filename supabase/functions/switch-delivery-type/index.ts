@@ -27,7 +27,8 @@ class UserError extends Error {}
  * - Customers may change the option once per order; admins any number of times.
  * - Every switch has its own wallet reference, and the order change is undone if
  *   the wallet step fails, so a refund or charge can never be silently skipped.
- * - `preview: true` returns the amount without changing anything (for the UI).
+ * - `previewDeliveryType` (instead of `newDeliveryType`) returns the amount without
+ *   changing anything (for the UI).
  */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -50,8 +51,10 @@ Deno.serve(async (req) => {
 
     const body = await req.json();
     const orderId: string | undefined = body?.orderId;
-    const newDeliveryType: DeliveryType | undefined = body?.newDeliveryType;
-    const preview = body?.preview === true;
+    // Previews use their own field (`previewDeliveryType`) so an older deployed
+    // version of this function rejects them as invalid instead of switching.
+    const preview = typeof body?.previewDeliveryType === "string";
+    const newDeliveryType: DeliveryType | undefined = preview ? body.previewDeliveryType : body?.newDeliveryType;
     if (!orderId || !newDeliveryType || !["delivery", "self_pickup"].includes(newDeliveryType)) {
       throw new UserError("Invalid parameters");
     }

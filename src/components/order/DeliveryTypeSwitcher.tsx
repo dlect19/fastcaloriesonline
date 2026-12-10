@@ -45,7 +45,8 @@ export function DeliveryTypeSwitcher({ order, onSwitched }: DeliveryTypeSwitcher
     setPreviewError(null);
     try {
       const { data, error } = await supabase.functions.invoke('switch-delivery-type', {
-        body: { orderId: order.id, newDeliveryType: newType, preview: true },
+        // previewDeliveryType (not newDeliveryType) so it can never trigger a real switch.
+        body: { orderId: order.id, previewDeliveryType: newType },
       });
       if (error || !data?.success) {
         setPreview(null);
