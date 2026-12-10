@@ -1330,7 +1330,7 @@ export function AdminOrderTrackingDialog({ open, onOpenChange, order, onUpdated 
                       const fee = Number(activeOrder.delivery_fee) || 0;
                       const confirmMsg = isSwitchingToPickup
                         ? `Switch to Carryout? ₦${fee.toLocaleString()} delivery fee will be refunded to the customer's wallet.`
-                        : `Switch to Delivery? The base delivery fee will be charged from the customer's wallet.`;
+                        : `Switch to Delivery? The delivery fee for the customer's address (worked out like checkout) will be charged from their wallet.`;
                       if (!window.confirm(confirmMsg)) return;
 
                       setChangingDeliveryType(true);
