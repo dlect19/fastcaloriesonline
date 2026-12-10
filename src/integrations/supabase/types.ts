@@ -11961,6 +11961,19 @@ export type Database = {
         Returns: Database["public"]["Enums"]["admin_staff_role"]
       }
       get_default_outlet_id: { Args: { _vendor_id: string }; Returns: string }
+      get_delivery_company_public: {
+        Args: { _company_id: string }
+        Returns: {
+          city: string
+          id: string
+          is_active: boolean
+          is_verified: boolean
+          logo_url: string
+          name: string
+          slug: string
+          state: string
+        }[]
+      }
       get_delivery_company_staff_role: {
         Args: { _company_id: string; _user_id: string }
         Returns: Database["public"]["Enums"]["delivery_company_staff_role"]
@@ -12008,6 +12021,15 @@ export type Database = {
           item_count: number
           next_release_at: string
           pending_total: number
+        }[]
+      }
+      get_vendor_public_reviews: {
+        Args: { _limit?: number; _vendor_id: string }
+        Returns: {
+          comment: string
+          created_at: string
+          id: string
+          vendor_rating: number
         }[]
       }
       get_vendor_settlement_info: {

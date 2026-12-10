@@ -35,14 +35,12 @@ export default function DeliveryRiderJoin() {
 
   const fetchCompany = async () => {
     try {
-      const { data, error } = await supabase
-        .from('delivery_companies')
-        .select('*')
-        .eq('id', companyId)
-        .single();
+      // Limited lookup: riders may see a company's public details, never its contact or bank fields.
+      const { data: rows, error } = await supabase.rpc('get_delivery_company_public', { _company_id: companyId });
 
       if (error) throw error;
 
+      const data = rows?.[0];
       if (!data) {
         setError('Delivery company not found');
         return;

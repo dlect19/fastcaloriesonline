@@ -81,8 +81,8 @@ export default function RiderDashboard() {
   };
 
   const fetchDeliveryCompanyName = async (companyId: string) => {
-    const { data } = await supabase.from('delivery_companies').select('name').eq('id', companyId).single();
-    if (data) setDeliveryCompanyName(data.name);
+    const { data } = await supabase.rpc('get_delivery_company_public', { _company_id: companyId });
+    if (data?.[0]) setDeliveryCompanyName(data[0].name);
   };
 
   // Refetch stats when date range changes

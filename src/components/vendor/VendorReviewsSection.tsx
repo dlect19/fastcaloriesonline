@@ -14,7 +14,6 @@ interface Review {
   vendor_rating: number | null;
   comment: string | null;
   created_at: string;
-  user_id: string;
   profile_name?: string;
 }
 
@@ -28,32 +27,11 @@ export function VendorReviewsSection({ vendorId, limit = 5 }: VendorReviewsSecti
 
   const fetchReviews = async () => {
     try {
-      const { data } = await supabase
-        .from('reviews')
-        .select('id, vendor_rating, comment, created_at, user_id')
-        .eq('vendor_id', vendorId)
-        .not('vendor_rating', 'is', null)
-        .order('created_at', { ascending: false })
-        .limit(limit);
+      // Limited lookup: ratings and comments only, without reviewer or order identity.
+      const { data } = await supabase.rpc('get_vendor_public_reviews', { _vendor_id: vendorId, _limit: limit });
 
       if (data && data.length > 0) {
-        // Fetch profile names for reviewers
-        const userIds = [...new Set(data.map(r => r.user_id))];
-        const { data: profiles } = await supabase
-          .from('profiles')
-          .select('user_id, full_name')
-          .in('user_id', userIds);
-
-        const profileMap = new Map(
-          (profiles || []).map(p => [p.user_id, p.full_name])
-        );
-
-        setReviews(
-          data.map(r => ({
-            ...r,
-            profile_name: profileMap.get(r.user_id) || 'Customer',
-          }))
-        );
+        setReviews(data.map(r => ({ ...r, profile_name: 'Customer' })));
       } else {
         setReviews([]);
       }

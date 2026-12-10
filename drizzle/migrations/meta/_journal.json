@@ -337,6 +337,13 @@
       "when": 1796145793624,
       "tag": "0047_storage_ownership_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796911781441,
+      "tag": "0048_tighten_public_read_rules",
+      "breakpoints": true
     }
   ]
 }
