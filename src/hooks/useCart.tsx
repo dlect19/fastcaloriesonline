@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useMemo, ReactNode, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { usePlatformStatus } from '@/components/platform/PlatformStatusProvider';
 
 export interface CartAddon {
   groupName: string;
@@ -137,6 +138,7 @@ function getGroupKey(vendorId: string, outletId?: string): string {
 }
 
 export function CartProvider({ children }: { children: ReactNode }) {
+  const { guardOrdering } = usePlatformStatus();
   // Hydrate initial state from localStorage synchronously via lazy initializer
   // to prevent race conditions during redirects (e.g. wallet funding via Paystack)
   const [items, setItems] = useState<CartItem[]>(() => {
@@ -241,6 +243,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [items, packageMetas]);
 
   const addItem = (item: Omit<CartItem, 'id' | 'packageIndex'>, packageIndex = activePackageIndex) => {
+    // Maintenance / store closure: show the notice and don't add.
+    if (guardOrdering()) return;
     const pkgIdx = packageIndex;
     
     // Ensure packageMeta exists for this vendor/package

@@ -39,6 +39,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { invokeGetNearbyVendors } from '@/lib/getNearbyVendors';
 import fastCaloriesLogo from '@/assets/fast-calories-logo.png';
 import fastCaloriesFullLogo from '@/assets/fast-calories-full-logo.png';
+import { PlatformStatusBanner } from '@/components/platform/PlatformStatusProvider';
 
 interface DeliveryLocation {
   lat: number | null;
@@ -236,6 +237,7 @@ export default function Home() {
         />
 
         <main className="container py-6 space-y-6">
+          <PlatformStatusBanner />
           <GuestBanner />
 
           <MenuCarousel nearbyVendorIds={nearbyVendorIds} nearbyOutletIds={nearbyOutletIds} />
@@ -446,6 +448,7 @@ export default function Home() {
       <ApkUpdateBanner appType="customer" />
 
       <main className="container py-6 space-y-6">
+        <PlatformStatusBanner />
         {/* Welcome message */}
         <div className="flex items-center justify-between">
           <div>

@@ -9,6 +9,7 @@ import { IS_RIDER_APP } from "@/lib/appVariant";
 import { AuthProvider } from "@/hooks/useAuth";
 import { PhoneVerificationGate } from "@/components/auth/PhoneVerificationGate";
 import { CartProvider } from "@/hooks/useCart";
+import { PlatformStatusProvider, PlatformStatusAutoNotice } from "@/components/platform/PlatformStatusProvider";
 import { CallProvider } from "@/components/call/CallProvider";
 import { MedicationAlarmBootstrap } from "@/components/pharmacy/MedicationAlarmBootstrap";
 import { PWAUpdateBanner } from "@/components/PWAUpdateBanner";
@@ -82,6 +83,7 @@ const AdminActivityLogs = lazy(() => import("./pages/admin/AdminActivityLogs"));
 const AdminSecurity = lazy(() => import("./pages/admin/AdminSecurity"));
 const AdminStaffJoin = lazy(() => import("./pages/admin/AdminStaffJoin"));
 const AdminSettings = lazy(() => import("./pages/admin/AdminSettings"));
+const AdminPlatformStatus = lazy(() => import("./pages/admin/AdminPlatformStatus"));
 const AdminWeatherSettings = lazy(() => import("./pages/admin/AdminWeatherSettings"));
 const AdminSurgeSettings = lazy(() => import("./pages/admin/AdminSurgeSettings"));
 const AdminAdvertisements = lazy(() => import("./pages/admin/AdminAdvertisements"));
@@ -222,6 +224,7 @@ const App = () => {
   return (
   <QueryClientProvider client={queryClient}>
     <AuthProvider>
+      <PlatformStatusProvider>
       <CartProvider>
         <CallProvider>
         <TooltipProvider>
@@ -232,6 +235,7 @@ const App = () => {
           <Sonner />
           <BrowserRouter>
             <PortalTracker />
+            <PlatformStatusAutoNotice />
             <AppThemeMount />
             {!IS_RIDER_APP && <CustomerChatNotifier />}
             <PhoneVerificationGate />
@@ -339,6 +343,7 @@ const App = () => {
                 <Route path="/admin/activity-logs" element={<AdminActivityLogs />} />
                 <Route path="/admin/security" element={<AdminSecurity />} />
                 <Route path="/admin/settings" element={<AdminSettings />} />
+                <Route path="/admin/platform-status" element={<AdminPlatformStatus />} />
                 <Route path="/admin/weather" element={<AdminWeatherSettings />} />
                 <Route path="/admin/surge" element={<AdminSurgeSettings />} />
                 <Route path="/admin/advertisements" element={<AdminAdvertisements />} />
@@ -427,6 +432,7 @@ const App = () => {
         </TooltipProvider>
         </CallProvider>
       </CartProvider>
+      </PlatformStatusProvider>
     </AuthProvider>
   </QueryClientProvider>
   );

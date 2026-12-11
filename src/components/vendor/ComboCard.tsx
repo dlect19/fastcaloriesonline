@@ -13,6 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
 import type { Tables } from '@/integrations/supabase/types';
+import { usePlatformStatus } from '@/components/platform/PlatformStatusProvider';
 
 type Vendor = Tables<'vendors'>;
 
@@ -79,6 +80,7 @@ interface ComboCardProps {
 export function ComboCard({ combo, vendor, outletId }: ComboCardProps) {
   const { user } = useAuth();
   const { addItem, vendorId } = useCart();
+  const { guardOrdering } = usePlatformStatus();
   const { toast } = useToast();
   const navigate = useNavigate();
   
@@ -237,6 +239,7 @@ export function ComboCard({ combo, vendor, outletId }: ComboCardProps) {
   };
 
   const handleAddToCart = () => {
+    if (guardOrdering()) return;
     if (!user) {
       toast({ title: 'Sign in required', description: 'Please sign in to add items to your cart' });
       navigate('/auth');
@@ -314,7 +317,7 @@ export function ComboCard({ combo, vendor, outletId }: ComboCardProps) {
   return (
     <>
       <button
-        onClick={() => !isUnavailable && setShowDetails(true)}
+        onClick={() => !isUnavailable && !guardOrdering() && setShowDetails(true)}
         disabled={isUnavailable}
         className={`w-full text-left bg-gradient-to-br from-primary/5 to-primary/10 rounded-xl overflow-hidden border border-primary/20 shadow-soft hover:shadow-card transition-all group ${isUnavailable ? 'cursor-not-allowed' : ''}`}
       >

@@ -28,6 +28,8 @@ import { useRiderAvailability } from "@/hooks/useRiderAvailability";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import { PromoCodeInput } from "@/components/cart/PromoCodeInput";
 import { PhoneVerificationDialog } from "@/components/auth/PhoneVerificationDialog";
+import { usePlatformStatus } from '@/components/platform/PlatformStatusProvider';
+import { useQueryClient } from '@tanstack/react-query';
 
 interface VendorLocation {
   latitude: number | null;
@@ -87,6 +89,8 @@ export function VendorCheckoutSection({
 }: VendorCheckoutSectionProps) {
   const { clearVendorGroup, getExtraPackageFee, getPackageCount, packageMetas, extraPackageFeePerPack } = useCart();
   const { toast } = useToast();
+  const { guardOrdering } = usePlatformStatus();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { activeDiscounts, getBestDiscount, useDiscount } = useSpinWheel();
   const {
@@ -315,6 +319,8 @@ export function VendorCheckoutSection({
   }, [gpsLat, gpsLon, gpsLoading, hasDeliveryLocation]);
 
   const handleCheckout = async () => {
+    // Maintenance / store closure: the server refuses orders too; tell the customer first.
+    if (guardOrdering()) return;
     if (isPricingCalculating) {
       toast({
         title: "Still calculating fees",
@@ -781,6 +787,14 @@ export function VendorCheckoutSection({
       // Surface a friendly message for known constraint violations, otherwise show real error
       const raw = error?.message || error?.error_description || "";
       let friendly = raw || "Failed to place order. Please try again.";
+      // Checked first: maintenance / store closure began while the cart was open.
+      if (raw.includes("PLATFORM_ORDERING_PAUSED")) {
+        await queryClient.invalidateQueries({ queryKey: ['platform-status'] });
+        guardOrdering();
+        const reason = raw.split("PLATFORM_ORDERING_PAUSED:")[1]?.trim();
+        toast({ title: "Ordering is paused", description: reason || "New orders are paused for now." });
+        return;
+      }
       if (raw.includes("orders_outlet_id_fkey") || raw.toLowerCase().includes("outlet")) {
         friendly =
           "This outlet is no longer available. Clearing it from your cart — please re-add items from an active branch.";

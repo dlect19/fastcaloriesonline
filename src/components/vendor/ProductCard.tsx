@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { ProductCustomizationDialog } from '@/components/vendor/ProductCustomizationDialog';
 import { MedicineClassificationBadge } from '@/components/pharmacy/MedicineClassificationBadge';
 import type { Tables } from '@/integrations/supabase/types';
+import { usePlatformStatus } from '@/components/platform/PlatformStatusProvider';
 
 type Product = Tables<'products'>;
 type Vendor = Tables<'vendors'>;
@@ -20,6 +21,7 @@ interface ProductCardProps {
 
 export function ProductCard({ product, vendor, outletId, selectionMode, selected, onToggleSelect }: ProductCardProps) {
   const [showDetails, setShowDetails] = useState(false);
+  const { guardOrdering } = usePlatformStatus();
 
   const getCalorieLevel = (calories: number | null) => {
     if (!calories) return { label: 'N/A', color: 'bg-muted text-muted-foreground' };
@@ -44,6 +46,8 @@ export function ProductCard({ product, vendor, outletId, selectionMode, selected
       <button
         onClick={() => {
           if (isUnavailable) return;
+          // Maintenance / store closure: show the notice instead of opening the item.
+          if (guardOrdering()) return;
           if (selectionMode) {
             onToggleSelect?.(product);
           } else {
