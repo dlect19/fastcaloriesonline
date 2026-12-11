@@ -21,6 +21,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useGeolocation } from '@/hooks/useGeolocation';
 import { checkVendorAccess, VendorWithDistance } from '@/hooks/useLocationBasedVendors';
 import type { Tables } from '@/integrations/supabase/types';
+import { usePlatformStatus } from '@/components/platform/PlatformStatusProvider';
 
 type Vendor = Tables<'vendors'>;
 // `_global_available` keeps the store-wide availability alongside the
@@ -57,6 +58,7 @@ export default function VendorDetail() {
   const { user } = useAuth();
   const { toast } = useToast();
   const { vendorGroups, addItem } = useCart();
+  const { guardOrdering } = usePlatformStatus();
   const vendorCartTotal = vendorGroups.filter(g => g.vendorId === id).reduce((sum, g) => sum + g.subtotal, 0);
 
   // Bulk multi-select state
@@ -79,6 +81,7 @@ export default function VendorDetail() {
   };
 
   const bulkAddToCart = () => {
+    if (guardOrdering()) return;
     const outletIdParam = searchParams.get('outlet') || undefined;
     const items = Object.values(selectedIds);
     if (!vendor || items.length === 0) return;
