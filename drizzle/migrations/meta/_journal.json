@@ -344,6 +344,13 @@
       "when": 1796911781441,
       "tag": "0048_tighten_public_read_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796979732777,
+      "tag": "0049_platform_status_order_enforcement",
+      "breakpoints": true
     }
   ]
 }
