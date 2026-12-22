@@ -12332,6 +12332,10 @@ export type Database = {
         Args: { p_environment?: string }
         Returns: Json
       }
+      platform_ordering_block_reason: {
+        Args: { p_at?: string }
+        Returns: string
+      }
       platform_reconciliation_report: {
         Args: { p_environment?: string }
         Returns: Json
